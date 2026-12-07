@@ -1,0 +1,23 @@
+[project]
+name = "saferoute"
+version = "0.1.0"
+description = "OpenAI-compatible control layer between AI apps and LLM providers"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.165.2",
+    "httpx>=0.29.0",
+    "openai>=3.65.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "uvicorn>=0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+# lets tests import the saferoute package without installing it
+pythonpath = ["."]
