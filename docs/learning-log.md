@@ -9,3 +9,8 @@
 - Keeping the exact OpenAI request/response format means any OpenAI-SDK app can switch to SafeRoute by changing only `base_url`.
 - `pydantic-settings` reads `GROQ_API_KEY` from `.env` into a typed `Settings` object; the key never appears in code.
 - Dependency injection (`Depends`) lets tests replace the real Groq client with a fake one, so tests are fast, free and offline.
+
+## 2026-12-07 — Phase 0: Docker Compose
+- A Dockerfile is the recipe, an image is the built package, a container is a running copy; Compose starts several containers together on one private network.
+- Healthchecks let Docker report each service as "healthy" only when it really answers (`/health`, `pg_isready`, `redis-cli ping`), not just when the process started.
+- A named volume (`pgdata`) keeps Postgres data when containers are recreated; `.dockerignore` keeps `.env` and `.venv` out of the image.
