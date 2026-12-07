@@ -6,6 +6,11 @@
 - **Alternative rejected:** a fully typed request/response model for every OpenAI field — more code to maintain and it would silently drop fields we didn't list.
 - **Update:** fields other than `model` and `messages` are sent through the SDK's `extra_body`, because the SDK raises `TypeError` (a SafeRoute 500) on unknown keyword arguments; `extra_body` delivers them unchanged so the provider returns its own 4xx.
 
+## 2026-12-07 — Docker Compose for local development (Phase 0)
+- **Decision:** one `docker-compose.yml` runs api, Postgres (`pgvector/pgvector:pg17`) and Redis (`redis:7-alpine`), each with a healthcheck; the API image installs from `uv.lock` (`uv sync --locked`) and runs as a non-root user. Postgres and Redis publish no host ports yet.
+- **Reason:** one command starts the same stack for everyone; the lockfile makes the image install exactly the versions we tested; exposing database ports is not needed until we inspect them.
+- **Alternative rejected:** installing Postgres and Redis directly on Windows — versions drift between machines and the pgvector extension is harder to install.
+
 ## 2026-12-07 — Inject the provider client with FastAPI `Depends`
 - **Decision:** the endpoint gets its `AsyncOpenAI` client from `get_groq_client()` via `Depends`; settings load lazily on first request.
 - **Reason:** tests swap in a fake client with `app.dependency_overrides`, so they need no network and no API key.
