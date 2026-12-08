@@ -1,7 +1,8 @@
 """Live check of the semantic cache: a question, a reworded version, a different one.
 
-Expected: miss, semantic_hit, miss. Needs SafeRoute with DATABASE_URL set (e.g.
-docker compose up -d --build api). Run from the repo root:
+Expected: miss, semantic_hit, miss. Needs SafeRoute with DATABASE_URL set and
+SEMANTIC_CACHE_ENABLED=true (it is off by default), e.g. set it in .env and run
+docker compose up -d --build api. Run from the repo root:
     uv run --project api python scripts/try_semantic.py
 """
 

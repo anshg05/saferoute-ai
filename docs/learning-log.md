@@ -49,3 +49,8 @@
 - An embedding turns text into a list of numbers that captures its meaning; cosine similarity (1.0 = same direction) says how close two meanings are, and pgvector finds the nearest one in SQL.
 - Embeddings see topic better than detail: "USD to EUR" and "EUR to USD" scored 0.997. Measuring on hard negatives before picking a threshold showed no threshold is fully safe.
 - CPU-heavy work (running the embedding model) goes in a thread with `asyncio.to_thread`, so one request doesn't freeze all the others.
+
+## 2026-12-08 — Phase 1: semantic cache guard and holdout data
+- If you design a rule while looking at a data set, that set can't tell you whether the rule works; a holdout set written beforehand (and committed first) can.
+- Fix the rule for picking a setting before seeing the results, and pick it on the dev set only, so the holdout stays a fair test.
+- Cheap text rules (same numbers, no negation/opposite mismatch, same word order) removed every wrong hit in our sets, but at a real cost in recall: safety and hit rate pull in opposite directions.

@@ -144,3 +144,53 @@
 - **Reason:** a wrong hit returns a confident wrong answer, so the count of wrong hits matters more than recall. 0.96 halves the wrong hits of 0.92 (3 vs 6). 0.98 removes only one more and loses half of the remaining real hits. The 0.92 starting value would have given 6 wrong answers on this set.
 - **Known risk:** no threshold reaches precision 1.0. Swapped-direction pairs score 0.997, above any useful threshold: the embedding sees the same words and misses the order. At 0.96, about 1 in 5 semantic hits on these hard pairs is wrong. Before relying on the semantic cache, add a guard after the similarity check, for example requiring the same numbers and key words in both questions, or a cross-encoder or LLM check. Until then it stays opt-in through `DATABASE_URL`.
 - **Alternative rejected:** keeping 0.92 without measuring (6 wrong hits here); choosing the threshold by recall.
+
+## 2026-12-08 — Guard after every semantic match; threshold 0.94 (Phase 1)
+- **Decision:** a semantic match ≥ threshold is reused only if `cache/guard.py` accepts it. The guard has three cheap rules, with all word lists at the top of the file:
+  1. The same numbers appear in both questions (2024 vs 2025 → reject).
+  2. No negation or opposite mismatch: not/no/never/without/…n't, and about 30 opposite pairs (enable/disable, increase/decrease, good/bad, upload/download…). Words of 4+ letters also match as prefixes.
+  3. Content words (lowercase, stopwords removed) that appear in both questions come in the same order ("USD to EUR" vs "EUR to USD" → reject).
+
+  A rejected match counts as a miss, and the reason is logged (warning level until logging is configured). Only the nearest match is checked. The table gains a `question` column, added with `ALTER TABLE … ADD COLUMN IF NOT EXISTS`; rows from before it have `''` and never match. Default `SEMANTIC_THRESHOLD` is now **0.94** (was 0.96).
+- **How the threshold was picked:** the rule was fixed before running anything: on the 80 dev pairs with the guard, pick the threshold with the fewest wrong hits, then the higher recall. The 80 dev pairs were used to design the guard, so they can't show whether it generalises. `benchmarks/semantic_pairs_holdout.jsonl` (40 pairs on new topics, 20 same meaning, 20 hard negatives) was written and committed (96d415a) before the guard existed, and is reported once, never used to choose.
+- **Data caveat:** all 120 pairs were written by Claude and only spot-checked by Ansh. They are hard cases, not a sample of real traffic, and the sets are small (a precision of 1.000 on the holdout means 0 wrong out of 8 hits).
+- **Result** (`benchmarks/tune_semantic.py`, BAAI/bge-small-en-v1.5, run 2026-12-08, 1 run; embeddings and the guard are deterministic):
+
+  Dev (80 pairs, 35 same meaning), used to design the guard and pick the threshold:
+
+  | threshold | precision (only) | recall (only) | wrong (only) | precision (+guard) | recall (+guard) | wrong (+guard) |
+  |---|---|---|---|---|---|---|
+  | 0.80 | 0.522 | 1.000 | 32 | 0.680 | 0.971 | 16 |
+  | 0.82 | 0.547 | 1.000 | 29 | 0.708 | 0.971 | 14 |
+  | 0.84 | 0.565 | 1.000 | 27 | 0.723 | 0.971 | 13 |
+  | 0.86 | 0.586 | 0.971 | 24 | 0.717 | 0.943 | 13 |
+  | 0.88 | 0.640 | 0.914 | 18 | 0.795 | 0.886 | 8 |
+  | 0.90 | 0.700 | 0.800 | 12 | 0.871 | 0.771 | 4 |
+  | 0.92 | 0.806 | 0.714 | 6 | 0.960 | 0.686 | 1 |
+  | **0.94** | 0.815 | 0.629 | 5 | **1.000** | **0.600** | **0** |
+  | 0.96 | 0.812 | 0.371 | 3 | 1.000 | 0.343 | 0 |
+  | 0.98 | 0.750 | 0.171 | 2 | 1.000 | 0.143 | 0 |
+
+  Holdout (40 pairs, 20 same meaning), never used to choose:
+
+  | threshold | precision (only) | recall (only) | wrong (only) | precision (+guard) | recall (+guard) | wrong (+guard) |
+  |---|---|---|---|---|---|---|
+  | 0.80 | 0.588 | 1.000 | 14 | 0.750 | 0.600 | 4 |
+  | 0.82 | 0.645 | 1.000 | 11 | 0.923 | 0.600 | 1 |
+  | 0.84 | 0.645 | 1.000 | 11 | 0.923 | 0.600 | 1 |
+  | 0.86 | 0.690 | 1.000 | 9 | 1.000 | 0.600 | 0 |
+  | 0.88 | 0.741 | 1.000 | 7 | 1.000 | 0.600 | 0 |
+  | 0.90 | 0.792 | 0.950 | 5 | 1.000 | 0.550 | 0 |
+  | 0.92 | 0.810 | 0.850 | 4 | 1.000 | 0.500 | 0 |
+  | **0.94** | 0.824 | 0.700 | 3 | **1.000** | **0.400** | **0** |
+  | 0.96 | 0.750 | 0.450 | 3 | 1.000 | 0.250 | 0 |
+  | 0.98 | 0.571 | 0.200 | 3 | 1.000 | 0.100 | 0 |
+
+- **Reading:** at 0.94 the guard removed every wrong hit on both sets (dev 5 → 0, holdout 3 → 0). The cost is recall: the word-order rule rejects real rewordings that move words around ("national animal of Scotland" vs "Scotland's national animal", "rename a file in Linux" vs "Linux command to rename a file"). On the holdout it lost 6 of the 14 real matches above 0.94.
+- **Known limits:** the guard cannot catch a swapped entity that keeps the shape of the question ("capital of Peru" vs "capital of Chile", "flu" vs "cold"); the threshold has to handle those. Tuning the word-order rule for recall needs a new holdout set, because this one has now been looked at.
+- **Alternative rejected:** a cross-encoder or LLM check after the match (more accurate, but adds a model, latency and cost per hit); picking the threshold on dev + holdout together (the holdout would stop being a fair test).
+
+## 2026-12-08 — Semantic cache off by default (Phase 1)
+- **Decision:** `SEMANTIC_CACHE_ENABLED=false` by default (config and `.env.example`). The semantic cache runs only when it is `true` and `DATABASE_URL` is set. This replaces "on whenever `DATABASE_URL` is set", since `DATABASE_URL` will be needed for other features too.
+- **Reason:** a wrong semantic hit returns a confident answer to a different question, which is worse than no cache. The measured precision of 1.000 rests on 120 Claude-written pairs and 0 wrong out of 8 holdout hits, which is not yet enough evidence to turn it on for every app. The exact cache (always right) stays on.
+- **Alternative rejected:** on by default with the guard. Wait for evals on real traffic first (the Phase 3 eval gate).

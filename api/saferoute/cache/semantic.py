@@ -19,6 +19,7 @@ from fastapi import Depends
 from fastembed import TextEmbedding
 
 from saferoute.cache.exact import fingerprint, output_fields
+from saferoute.cache.guard import reject_reason
 from saferoute.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -41,22 +42,24 @@ CREATE TABLE IF NOT EXISTS semantic_cache (
 );
 CREATE INDEX IF NOT EXISTS semantic_cache_lookup
     ON semantic_cache (model, context_hash, created_at);
+-- The guard compares questions. Rows from before this column have '' and never match.
+ALTER TABLE semantic_cache ADD COLUMN IF NOT EXISTS question text NOT NULL DEFAULT '';
 """
 
 # shortcut: exact nearest-neighbour scan within one (model, context) group, no vector
 # index (HNSW), and expired rows are never deleted; add both when the table grows large.
 FIND_SQL = """
-SELECT response, 1 - (embedding <=> $1::vector) AS similarity
+SELECT response, question, 1 - (embedding <=> $1::vector) AS similarity
 FROM semantic_cache
-WHERE model = $2 AND context_hash = $3
+WHERE model = $2 AND context_hash = $3 AND question <> ''
   AND created_at > now() - make_interval(secs => $4)
 ORDER BY embedding <=> $1::vector
 LIMIT 1
 """
 
 INSERT_SQL = """
-INSERT INTO semantic_cache (model, context_hash, embedding, response)
-VALUES ($1, $2, $3::vector, $4::jsonb)
+INSERT INTO semantic_cache (model, context_hash, question, embedding, response)
+VALUES ($1, $2, $3, $4::vector, $5::jsonb)
 """
 
 
@@ -129,25 +132,32 @@ class PgStore:
 
     async def find(
         self, model: str, context_hash: str, embedding: list[float], ttl_seconds: int
-    ) -> tuple[dict[str, Any], float] | None:
+    ) -> tuple[dict[str, Any], float, str] | None:
+        """Nearest stored (response, similarity, question), or None."""
         pool = await self._get_pool()
         row = await pool.fetchrow(
             FIND_SQL, _vector(embedding), model, context_hash, float(ttl_seconds)
         )
         if row is None:
             return None
-        return json.loads(row["response"]), float(row["similarity"])
+        return json.loads(row["response"]), float(row["similarity"]), row["question"]
 
     async def insert(
         self,
         model: str,
         context_hash: str,
+        question: str,
         embedding: list[float],
         response: dict[str, Any],
     ) -> None:
         pool = await self._get_pool()
         await pool.execute(
-            INSERT_SQL, model, context_hash, _vector(embedding), json.dumps(response)
+            INSERT_SQL,
+            model,
+            context_hash,
+            question,
+            _vector(embedding),
+            json.dumps(response),
         )
 
 
@@ -157,6 +167,7 @@ class SemanticQuery:
 
     model: str
     context_hash: str
+    question: str
     embedding: list[float]
 
 
@@ -195,16 +206,30 @@ class SemanticCache:
             return None, None
         # Everything except the user's wording must match exactly.
         context = fingerprint({"system": system, "fields": output_fields(extra)})
-        query = SemanticQuery(model, context, embedding)
+        query = SemanticQuery(model, context, question, embedding)
         try:
             found = await self.store.find(model, context, embedding, self.ttl_seconds)
         # Fail open: Postgres down or slow is a miss.
         except Exception as error:  # noqa: BLE001
             logger.warning("semantic cache lookup failed: %r", error)
             return query, None
-        if found is not None and found[1] >= self.threshold:
-            return query, SemanticHit(*found)
-        return query, None
+        if found is None or found[1] < self.threshold:
+            return query, None
+        response, similarity, cached_question = found
+        # Close in meaning is not enough: numbers, negation and word order must agree.
+        # shortcut: only the nearest match is checked; a rejected one is a miss.
+        reason = reject_reason(question, cached_question)
+        if reason is not None:
+            # Warning level so it shows before logging is configured (telemetry task).
+            logger.warning(
+                "semantic match rejected (%s, similarity %.4f): %r vs cached %r",
+                reason,
+                similarity,
+                question,
+                cached_question,
+            )
+            return query, None
+        return query, SemanticHit(response, similarity)
 
     async def store_answer(
         self, query: SemanticQuery, response: dict[str, Any]
@@ -213,7 +238,11 @@ class SemanticCache:
             return
         try:
             await self.store.insert(
-                query.model, query.context_hash, query.embedding, response
+                query.model,
+                query.context_hash,
+                query.question,
+                query.embedding,
+                response,
             )
         # Fail open: the answer is still returned, just not stored.
         except Exception as error:  # noqa: BLE001
@@ -246,7 +275,8 @@ def get_semantic_cache(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> SemanticCache:
     """Dependency, so tests can swap in a fake store and embedder."""
-    store = _store(settings.database_url) if settings.database_url else None
+    on = settings.semantic_cache_enabled and settings.database_url
+    store = _store(settings.database_url) if on else None
     return SemanticCache(
         store, _embedder(), settings.semantic_threshold, settings.cache_ttl_seconds
     )

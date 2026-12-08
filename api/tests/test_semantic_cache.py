@@ -25,6 +25,10 @@ ANGLES = {
     "Which city is the capital of France?": 10.0,  # cos(10°) = 0.985 -> hit
     "Tell me France's capital city.": 23.07,  # cos(23.07°) ≈ 0.92 -> right at threshold
     "What is the capital of Germany?": 30.0,  # cos(30°) = 0.866 -> miss
+    # Very close in meaning-space, but the guard must reject them:
+    "How do I convert USD to EUR?": 100.0,
+    "How do I convert EUR to USD?": 101.0,  # cos(1°) = 0.9998, word order differs
+    "What was the capital of France in 1700?": 2.0,  # numbers differ from the original
 }
 
 
@@ -59,11 +63,11 @@ class FakeStore:
 
     async def find(
         self, model: str, context_hash: str, embedding: list[float], ttl_seconds: int
-    ) -> tuple[dict[str, Any], float] | None:
+    ) -> tuple[dict[str, Any], float, str] | None:
         if self.down:
             raise ConnectionRefusedError("postgres is down")
         matches = [
-            (r["response"], cosine(r["embedding"], embedding))
+            (r["response"], cosine(r["embedding"], embedding), r["question"])
             for r in self.rows
             if r["model"] == model and r["context_hash"] == context_hash
         ]
@@ -73,6 +77,7 @@ class FakeStore:
         self,
         model: str,
         context_hash: str,
+        question: str,
         embedding: list[float],
         response: dict[str, Any],
     ) -> None:
@@ -82,6 +87,7 @@ class FakeStore:
             {
                 "model": model,
                 "context_hash": context_hash,
+                "question": question,
                 "embedding": embedding,
                 "response": response,
             }
@@ -391,3 +397,46 @@ def test_no_database_url_means_off(
 
     assert response.headers["x-saferoute-cache"] == "bypass"
     assert embedder.calls == []
+
+
+# --- guard and on/off switch --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("original", "reworded"),
+    [
+        ("How do I convert USD to EUR?", "How do I convert EUR to USD?"),
+        ("What is the capital of France?", "What was the capital of France in 1700?"),
+    ],
+)
+def test_guard_rejects_close_but_different_questions(
+    client: TestClient, provider: CountingProvider, original: str, reworded: str
+) -> None:
+    ask(client, original)
+
+    response = ask(client, reworded)
+
+    assert response.headers["x-saferoute-cache"] == "miss"
+    assert provider.calls == 2
+
+
+@pytest.mark.parametrize(
+    ("enabled", "database_url", "on"),
+    [
+        (False, "postgresql://u:p@127.0.0.1:5432/db", False),  # off by default
+        (True, None, False),  # no database to use
+        (True, "postgresql://u:p@127.0.0.1:5432/db", True),
+    ],
+)
+def test_semantic_cache_needs_flag_and_database(
+    enabled: bool, database_url: str | None, on: bool
+) -> None:
+    settings = Settings(
+        _env_file=None, semantic_cache_enabled=enabled, database_url=database_url
+    )
+
+    assert (get_semantic_cache(settings).store is not None) == on
+
+
+def test_semantic_cache_is_off_by_default() -> None:
+    assert Settings(_env_file=None).semantic_cache_enabled is False
