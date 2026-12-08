@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434/v1"
     # Max seconds to wait for a provider (the SDK default is 600s).
     provider_timeout_seconds: float = 30
+    # What the aliases saferoute-fast / saferoute-smart (and saferoute-auto) resolve to.
+    cheap_model: str = "groq/openai/gpt-oss-20b"
+    strong_model: str = "groq/openai/gpt-oss-120b"
 
 
 @lru_cache
