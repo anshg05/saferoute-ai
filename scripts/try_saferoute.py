@@ -18,7 +18,7 @@ from saferoute.config import get_settings
 
 MODELS = {
     "groq": "groq/openai/gpt-oss-20b",
-    "gemini": "gemini/gemini-3.5-flash",
+    "gemini": "gemini/gemini-3.5-flash-lite",
     "openrouter": "openrouter/google/gemma-4-31b-it:free",
     "anthropic": "anthropic/claude-haiku-5-5",
 }
