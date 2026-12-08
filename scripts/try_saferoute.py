@@ -26,7 +26,8 @@ MODELS = {
 # SafeRoute holds the real provider keys; apps don't need one yet (per-app keys come later).
 # Above SafeRoute's own 30s provider timeout; no retries, so a failure shows at once.
 client = OpenAI(
-    base_url="http://localhost:8000/v1",
+    # 127.0.0.1, not localhost: on Windows localhost tries IPv6 first (~2.6s lost per request).
+    base_url="http://127.0.0.1:8000/v1",
     api_key="not-needed-yet",
     timeout=60,
     max_retries=0,

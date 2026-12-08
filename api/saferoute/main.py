@@ -1,13 +1,17 @@
-from collections.abc import Callable
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
 
 app = FastAPI(title="SafeRoute AI")
+logger = logging.getLogger(__name__)
 
 
 class ChatCompletionRequest(BaseModel):
@@ -35,8 +39,6 @@ async def chat_completions(
     request: ChatCompletionRequest,
     lookup: Annotated[Callable[[str], Provider], Depends(get_provider_lookup)],
 ) -> dict[str, Any] | Response:
-    if request.stream:
-        raise HTTPException(status_code=400, detail="Streaming is not supported yet.")
     provider_name, model = split_model(request.model)
     try:
         provider = lookup(provider_name)
@@ -44,7 +46,11 @@ async def chat_completions(
         raise HTTPException(status_code=400, detail=str(error)) from error
     extra = request.model_dump(exclude_unset=True, exclude={"model", "messages"})
     try:
-        return await provider.chat(model, request.messages, extra)
+        if not request.stream:
+            return await provider.chat(model, request.messages, extra)
+        chunks = provider.stream(model, request.messages, extra)
+        # Wait for the first chunk: until then a failure can still be a normal HTTP error.
+        first = await anext(chunks, None)
     except ProviderError as error:
         # Pass the provider's error (e.g. 401 bad key, 429 rate limit) through unchanged.
         return Response(
@@ -52,3 +58,44 @@ async def chat_completions(
             status_code=error.status_code,
             media_type="application/json",
         )
+    return StreamingResponse(
+        _sse(provider_name, first, chunks), media_type="text/event-stream"
+    )
+
+
+def _event(data: dict[str, Any]) -> str:
+    return f"data: {json.dumps(data)}\n\n"
+
+
+def _error_event(provider_name: str, error: Exception) -> dict[str, Any]:
+    """OpenAI-style error for a stream that already started (OpenAI SDKs raise it)."""
+    if isinstance(error, ProviderError):
+        try:
+            body = json.loads(error.body)
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and "error" in body:
+            return body
+    message = f"Provider '{provider_name}': stream failed"
+    return {"error": {"message": message, "type": "provider_error"}}
+
+
+async def _sse(
+    provider_name: str,
+    first: dict[str, Any] | None,
+    chunks: AsyncIterator[dict[str, Any]],
+) -> AsyncIterator[str]:
+    """Server-Sent Events in OpenAI's format: one `data:` line per chunk, then [DONE]."""
+    try:
+        if first is not None:
+            yield _event(first)
+            async for chunk in chunks:
+                yield _event(chunk)
+    except Exception as error:
+        # The 200 status is already sent: report the failure in-band and end the stream.
+        logger.exception("stream from %s failed", provider_name)
+        yield _event(_error_event(provider_name, error))
+        return
+    finally:
+        await chunks.aclose()  # type: ignore[attr-defined]
+    yield "data: [DONE]\n\n"
