@@ -73,7 +73,7 @@ def real_groq_sdk(handler: Callable[[httpx.Request], httpx.Response]) -> Provide
         max_retries=0,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
-    return OpenAICompatProvider(sdk)
+    return OpenAICompatProvider("groq", sdk)
 
 
 def test_forwards_to_groq_and_returns_response_unchanged(client: TestClient) -> None:
@@ -166,6 +166,29 @@ def test_streaming_is_rejected_for_now(client: TestClient) -> None:
     response = client.post("/v1/chat/completions", json=body)
 
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("network_error", "status", "message"),
+    [
+        (httpx.ReadTimeout("slow"), 504, "Provider 'groq': timed out"),
+        (httpx.ConnectError("refused"), 502, "Provider 'groq': could not connect"),
+    ],
+)
+def test_timeout_and_connection_errors_are_not_500(
+    client: TestClient, network_error: Exception, status: int, message: str
+) -> None:
+    def groq(request: httpx.Request) -> httpx.Response:
+        raise network_error
+
+    use_providers(lambda name: real_groq_sdk(groq))
+
+    response = client.post(
+        "/v1/chat/completions", json={"model": "groq/m", "messages": []}
+    )
+
+    assert response.status_code == status
+    assert response.json() == {"error": {"message": message, "type": "provider_error"}}
 
 
 def test_provider_error_is_passed_through(client: TestClient) -> None:

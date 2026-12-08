@@ -42,3 +42,9 @@
 - **Reason:** this follows the Phase 0 pass-through rule: the provider decides what it accepts. The Anthropic SDK we use no longer lists `temperature` as a named argument, so `extra_body` is also how such fields reach the API.
 - **Not yet:** tool calls, image parts in OpenAI shape, and streaming. Anthropic rejects these with its own 400 for now.
 - **Alternative rejected:** dropping OpenAI fields Anthropic doesn't support. Requests would fail silently instead of with a clear error.
+
+## 2026-12-08 — Provider timeouts, no SDK retries, never 500 on provider failure (Phase 1)
+- **Decision:** every provider client gets `timeout=PROVIDER_TIMEOUT_SECONDS` (default 30) and `max_retries=0`. Both adapters map the SDK's timeout error to 504 and its connection error to 502, with an OpenAI-style body `{"error": {"message": "Provider '<name>': timed out", "type": "provider_error"}}`.
+- **Reason:** in a real run a Gemini request hung about 10 minutes (SDK default 600s timeout plus 2 silent retries) and then crashed as a 500. A short timeout fails fast. 502/504 tell the client the upstream failed, not SafeRoute. Retries and fallback will be one gateway decision (the fallback task), not hidden inside each SDK.
+- **Alternative rejected:** keeping SDK retries. They multiply the wait and would fight our own fallback logic.
+- **Models:** `try_saferoute.py` pins `gemini/gemini-3.5-flash` and `openrouter/google/gemma-4-31b-it:free`, because `openrouter/auto` picked a paid model.

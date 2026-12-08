@@ -24,3 +24,8 @@
 - The adapter pattern hides differences behind one interface: the endpoint calls `provider.chat(...)` and never knows whether it is talking to Groq or Anthropic.
 - Most providers copy the OpenAI API, so one class with a different `base_url` covers four of them. Anthropic needs real translation: system prompt location, required `max_tokens`, and a different response shape.
 - Mocking the network layer (`MockTransport`) while keeping the real SDK catches SDK-level mistakes that a fully fake client would hide. The Anthropic SDK uses `httpx2`, so its mocks come from there.
+
+## 2026-12-08 — Phase 1: timeouts and upstream errors
+- Without a timeout, one stuck provider holds a request open for minutes. SDK defaults (600s plus retries) are built for scripts, not gateways.
+- 502 Bad Gateway means "could not reach the upstream"; 504 Gateway Timeout means "the upstream was too slow". Both say the fault is the provider's, not SafeRoute's.
+- `APITimeoutError` is a subclass of `APIConnectionError`, so the timeout `except` must come first or it would never run.

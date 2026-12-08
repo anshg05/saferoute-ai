@@ -1,9 +1,14 @@
 import time
 from typing import Any
 
-from anthropic import APIStatusError, AsyncAnthropic
+from anthropic import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncAnthropic,
+)
 
-from saferoute.providers.base import Provider, ProviderError
+from saferoute.providers.base import Provider, ProviderError, unreachable
 
 # Anthropic requires max_tokens; OpenAI does not, so we need a default.
 DEFAULT_MAX_TOKENS = 4096
@@ -98,4 +103,10 @@ class AnthropicProvider(Provider):
             # Anthropic's error body is {"type": "error", "error": {"type", "message"}}:
             # OpenAI SDKs read error.message from it, so it passes through unchanged.
             raise ProviderError(error.status_code, error.response.content) from error
+        except (
+            APITimeoutError
+        ) as error:  # subclass of APIConnectionError: catch it first
+            raise unreachable("anthropic", 504, "timed out") from error
+        except APIConnectionError as error:
+            raise unreachable("anthropic", 502, "could not connect") from error
         return to_openai(message.model_dump())

@@ -29,12 +29,15 @@ def call(
     extra: dict[str, Any] | None = None,
     status: int = 200,
     reply: dict[str, Any] = ANTHROPIC_RESPONSE,
+    network_error: Exception | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run the adapter against a fake Anthropic API; return (sent JSON, result)."""
     sent: dict[str, Any] = {}
 
     def anthropic_api(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/v1/messages"
+        if network_error:
+            raise network_error
         sent.update(json.loads(request.content))
         return httpx2.Response(status, json=reply)
 
@@ -152,3 +155,26 @@ def test_anthropic_error_is_passed_through() -> None:
 
     assert caught.value.status_code == 400
     assert json.loads(caught.value.body) == error_body
+
+
+@pytest.mark.parametrize(
+    ("network_error", "status", "message"),
+    [
+        (httpx2.ReadTimeout("slow"), 504, "Provider 'anthropic': timed out"),
+        (
+            httpx2.ConnectError("refused"),
+            502,
+            "Provider 'anthropic': could not connect",
+        ),
+    ],
+)
+def test_timeout_and_connection_errors(
+    network_error: Exception, status: int, message: str
+) -> None:
+    with pytest.raises(ProviderError) as caught:
+        call([{"role": "user", "content": "Hi"}], network_error=network_error)
+
+    assert caught.value.status_code == status
+    assert json.loads(caught.value.body) == {
+        "error": {"message": message, "type": "provider_error"}
+    }

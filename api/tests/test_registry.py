@@ -23,6 +23,7 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]:
         openrouter_api_key="",
         anthropic_api_key="anthropic-test",
         ollama_base_url="http://ollama.test/v1",
+        provider_timeout_seconds=7,
     )
     monkeypatch.setattr(registry, "get_settings", lambda: fake)
     get_provider.cache_clear()
@@ -73,3 +74,11 @@ def test_missing_key_names_the_variable(name: str, variable: str) -> None:
 def test_unknown_provider_lists_valid_ones() -> None:
     with pytest.raises(ProviderNotAvailable, match="Unknown provider 'openai'.*groq"):
         get_provider("openai")
+
+
+@pytest.mark.parametrize("name", ["groq", "ollama", "anthropic"])
+def test_clients_use_configured_timeout_and_no_retries(name: str) -> None:
+    client = get_provider(name).client  # type: ignore[attr-defined]
+
+    assert client.timeout == 7
+    assert client.max_retries == 0

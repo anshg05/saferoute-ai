@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     # Inside Docker, use http://host.docker.internal:11434/v1 to reach Ollama on the host.
     ollama_base_url: str = "http://localhost:11434/v1"
+    # Max seconds to wait for a provider (the SDK default is 600s).
+    provider_timeout_seconds: float = 30
 
 
 @lru_cache

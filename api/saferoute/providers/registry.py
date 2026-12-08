@@ -33,17 +33,22 @@ def _require_key(key: str | None, provider: str) -> str:
 @lru_cache  # one client (and connection pool) per provider
 def get_provider(name: str) -> Provider:
     settings = get_settings()
+    # No SDK retries: retrying (or falling back to another provider) is the gateway's job.
+    limits = {"timeout": settings.provider_timeout_seconds, "max_retries": 0}
     if name in BASE_URLS:
         key = _require_key(getattr(settings, f"{name}_api_key"), name)
-        return OpenAICompatProvider(AsyncOpenAI(base_url=BASE_URLS[name], api_key=key))
+        return OpenAICompatProvider(
+            name, AsyncOpenAI(base_url=BASE_URLS[name], api_key=key, **limits)
+        )
     if name == "ollama":
         # Local Ollama needs no key, but the SDK refuses an empty one.
         return OpenAICompatProvider(
-            AsyncOpenAI(base_url=settings.ollama_base_url, api_key="ollama")
+            name,
+            AsyncOpenAI(base_url=settings.ollama_base_url, api_key="ollama", **limits),
         )
     if name == "anthropic":
         key = _require_key(settings.anthropic_api_key, name)
-        return AnthropicProvider(AsyncAnthropic(api_key=key))
+        return AnthropicProvider(AsyncAnthropic(api_key=key, **limits))
     raise ProviderNotAvailable(
         f"Unknown provider '{name}'. Use one of {', '.join(PROVIDER_NAMES)} as the "
         "model prefix, e.g. 'groq/openai/gpt-oss-20b'."

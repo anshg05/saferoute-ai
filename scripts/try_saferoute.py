@@ -10,7 +10,7 @@ and edit MODELS below.
 import sys
 from pathlib import Path
 
-from openai import APIStatusError, OpenAI
+from openai import APIConnectionError, APIStatusError, OpenAI
 
 # The api/ package is not installed, so put it on the import path to reuse its config.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
@@ -18,14 +18,22 @@ from saferoute.config import get_settings
 
 MODELS = {
     "groq": "groq/openai/gpt-oss-20b",
-    "gemini": "gemini/gemini-flash-latest",
-    "openrouter": "openrouter/openrouter/auto",
+    "gemini": "gemini/gemini-3.5-flash",
+    "openrouter": "openrouter/google/gemma-4-31b-it:free",
     "anthropic": "anthropic/claude-haiku-5-5",
 }
 
 # SafeRoute holds the real provider keys; apps don't need one yet (per-app keys come later).
-client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed-yet")
+# Above SafeRoute's own 30s provider timeout; no retries, so a failure shows at once.
+client = OpenAI(
+    base_url="http://localhost:8000/v1",
+    api_key="not-needed-yet",
+    timeout=60,
+    max_retries=0,
+)
 settings = get_settings()
+# Windows consoles default to cp1252, which crashes on characters models often use.
+sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
 
 for provider, model in MODELS.items():
     print(f"\n== {model} ==")
@@ -42,6 +50,9 @@ for provider, model in MODELS.items():
         )
     except APIStatusError as error:
         print(f"  error {error.status_code}: {error.message}")
+        continue
+    except APIConnectionError as error:  # includes timeouts; is the server running?
+        print(f"  error: {type(error).__name__}")
         continue
     print("  Model:", completion.model)
     print("  Reply:", completion.choices[0].message.content)
