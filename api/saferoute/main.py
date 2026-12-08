@@ -3,10 +3,11 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
+from saferoute.cache.exact import ExactCache, cache_key, get_cache
 from saferoute.config import Settings, get_settings
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
@@ -41,7 +42,10 @@ async def chat_completions(
     request: ChatCompletionRequest,
     lookup: Annotated[Callable[[str], Provider], Depends(get_provider_lookup)],
     settings: Annotated[Settings, Depends(get_settings)],
+    cache: Annotated[ExactCache, Depends(get_cache)],
     response: Response,
+    # Clients send "x-saferoute-cache: no" to skip the cache for one request.
+    x_saferoute_cache: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any] | Response:
     try:
         chosen = route(
@@ -51,6 +55,19 @@ async def chat_completions(
         raise HTTPException(status_code=400, detail=str(error)) from error
     # Show what the gateway did without touching the OpenAI-format body.
     headers = {"x-saferoute-model": chosen.model, "x-saferoute-route": chosen.label}
+    extra = request.model_dump(exclude_unset=True, exclude={"model", "messages"})
+
+    # shortcut: streaming skips the cache; replaying a cached answer as chunks comes later.
+    key = None
+    if cache.enabled and not request.stream and x_saferoute_cache != "no":
+        # Key on the model after routing: what will actually answer, not the alias.
+        key = cache_key(chosen.model, request.messages, extra)
+        cached = await cache.get(key)
+        if cached is not None:
+            response.headers.update({**headers, "x-saferoute-cache": "hit"})
+            return cached
+    headers["x-saferoute-cache"] = "miss" if key else "bypass"
+
     provider_name, model = split_model(chosen.model)
     try:
         provider = lookup(provider_name)
@@ -58,10 +75,11 @@ async def chat_completions(
         raise HTTPException(
             status_code=400, detail=str(error), headers=headers
         ) from error
-    extra = request.model_dump(exclude_unset=True, exclude={"model", "messages"})
     try:
         if not request.stream:
             result = await provider.chat(model, request.messages, extra)
+            if key:  # only successful answers get here; errors raise above
+                await cache.set(key, result)
             response.headers.update(headers)  # applies because we return a plain dict
             return result
         chunks = provider.stream(model, request.messages, extra)

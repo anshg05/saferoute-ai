@@ -81,3 +81,25 @@
 - **Decision:** every chat completion response (JSON, streaming, and provider errors after routing) carries `x-saferoute-model` (e.g. `groq/openai/gpt-oss-120b`) and `x-saferoute-route` (e.g. `strong:code_detected`, `cheap:alias`, `direct`). The body stays exactly OpenAI-format.
 - **Reason:** you can see what the gateway did with any HTTP client, without breaking OpenAI SDK parsing. Headers are sent before the stream starts, so they work for streaming too.
 - **Alternative rejected:** adding fields to the response body. Strict clients may reject unknown fields, and it changes the OpenAI shape.
+
+## 2026-12-08 — Exact response cache in Redis (Phase 1)
+- **Decision:** `cache/exact.py` keys each request by `saferoute:exact:v1:` + SHA-256 of canonical JSON (sorted keys, no spaces) of `{resolved model, messages, every other request field}`. Only `stream`, `stream_options` and `user` are left out, because they don't change the answer. Only successful non-streaming responses are stored, for `CACHE_TTL_SECONDS` (default 3600). Every response carries `x-saferoute-cache: hit | miss | bypass`. A client sends `x-saferoute-cache: no` to skip the cache. `REDIS_URL` unset means caching is off (`bypass`).
+- **Reason:** identical requests (retries, repeated questions, eval runs) cost nothing and return in milliseconds. Hashing gives a short, fixed-size key whatever the prompt length. Keying on the model *after routing* means `saferoute-fast` and its real model share entries, and a config change to `CHEAP_MODEL` never serves answers from the old model. The field list is a deny-list, so an unknown or new OpenAI field splits the cache instead of wrongly sharing it.
+- **Alternative rejected:** an allow-list of fields that matter. Every new OpenAI parameter (or provider extra) would be silently ignored, and different requests would get the same cached answer. Also rejected: an in-process dict. Lost on restart, not shared between workers, and no TTL handling.
+- **Note:** requests with `temperature > 0` are cached too: the second identical request gets the first answer instead of a new random one. Clients that want variety send `x-saferoute-cache: no`.
+
+## 2026-12-08 — Cache fails open; streaming skips it (Phase 1)
+- **Decision:** every Redis call has a 0.5s connect/read timeout and no retries (redis-py retries by default). Any Redis error, timeout or unreadable entry is logged as a warning and treated as a miss; the provider is called as usual and the request succeeds. Streaming requests always `bypass`.
+- **Reason:** the cache only saves time and money; it must never be the reason a request fails. Streaming needs the answer replayed as chunks, which is its own piece of work.
+- **Known limitations:** streaming responses are neither served from nor stored in the cache yet. If Redis is unreachable (not refused), each request can wait up to about 1s (get + set timeouts) before going on; a circuit breaker that skips Redis for a while after failures can fix that later.
+- **Alternative rejected:** failing the request when Redis is down. A broken cache would take the whole gateway down with it.
+
+## 2026-12-08 — Redis in Compose, published on 127.0.0.1 only (Phase 1)
+- **Decision:** the Compose `api` service gets `REDIS_URL=redis://redis:6379` and waits for Redis to be healthy. Redis publishes `127.0.0.1:6379:6379`, so uvicorn run outside Docker can use `redis://127.0.0.1:6379` (the `.env.example` default).
+- **Reason:** both ways of running the API (Compose and local uvicorn) get the cache. Binding the published port to 127.0.0.1 keeps this password-less Redis off the local network.
+- **Alternative rejected:** publishing on all interfaces (`6379:6379`), which would expose an open Redis to anyone on the same Wi-Fi.
+
+## 2026-12-08 — Future: cache keys must include the tenant (Phase 1, to do later)
+- **Decision:** when per-app API keys arrive, the app/tenant ID must be part of the cache key (and the `v1` key prefix bumped).
+- **Reason:** without it, one app could receive another app's cached answer, which leaks data between tenants (their prompts can contain private information).
+- **Alternative rejected:** a shared cache across apps to raise hit rates. The privacy risk outweighs the savings.

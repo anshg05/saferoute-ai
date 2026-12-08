@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     # What the aliases saferoute-fast / saferoute-smart (and saferoute-auto) resolve to.
     cheap_model: str = "groq/openai/gpt-oss-20b"
     strong_model: str = "groq/openai/gpt-oss-120b"
+    # Exact response cache. Not set: caching is off (every response says "bypass").
+    redis_url: str | None = None
+    cache_ttl_seconds: int = 3600
 
 
 @lru_cache

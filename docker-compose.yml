@@ -2,6 +2,12 @@ services:
   api:
     build: ./api
     env_file: .env
+    environment:
+      # Inside Compose, Redis is reachable by its service name (overrides .env).
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
     ports:
       - "8000:8000"
     healthcheck:
@@ -28,6 +34,10 @@ services:
 
   redis:
     image: redis:7-alpine
+    ports:
+      # So uvicorn run outside Docker can use redis://127.0.0.1:6379. Bound to 127.0.0.1
+      # only: this Redis has no password and must not be reachable from the network.
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
