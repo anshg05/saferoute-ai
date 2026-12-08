@@ -124,7 +124,7 @@
 
 ## 2026-12-08 — Semantic threshold 0.96, measured; cosine alone is not safe (Phase 1)
 - **Decision:** default `SEMANTIC_THRESHOLD` = 0.96.
-- **Data:** `benchmarks/semantic_pairs.jsonl`, 80 question pairs (35 same meaning, 45 different, mostly hard negatives: other country or year, increase vs decrease, list vs tuple, swapped direction). **The pairs were written by Claude and only spot-checked by Ansh**; they are a test of hard cases, not a sample of real traffic.
+- **Data:** `benchmarks/semantic_pairs.jsonl`, 80 question pairs (35 same meaning, 45 different, mostly hard negatives: other country or year, increase vs decrease, list vs tuple, swapped direction). **The pairs were written by Claude, and all labels were reviewed by Claude in a separate review (found correct; 2 borderline but acceptable: the green tea "best way" pair and the microwave egg "can I ... and how" pair). They were not checked by a human.** They are a test of hard cases, not a sample of real traffic.
 - **Result** (`benchmarks/tune_semantic.py`, BAAI/bge-small-en-v1.5, run 2026-12-08, 1 run; embeddings are deterministic):
 
   | threshold | precision | recall | wrong hits |
@@ -153,7 +153,7 @@
 
   A rejected match counts as a miss, and the reason is logged (warning level until logging is configured). Only the nearest match is checked. The table gains a `question` column, added with `ALTER TABLE … ADD COLUMN IF NOT EXISTS`; rows from before it have `''` and never match. Default `SEMANTIC_THRESHOLD` is now **0.94** (was 0.96).
 - **How the threshold was picked:** the rule was fixed before running anything: on the 80 dev pairs with the guard, pick the threshold with the fewest wrong hits, then the higher recall. The 80 dev pairs were used to design the guard, so they can't show whether it generalises. `benchmarks/semantic_pairs_holdout.jsonl` (40 pairs on new topics, 20 same meaning, 20 hard negatives) was written and committed (96d415a) before the guard existed, and is reported once, never used to choose.
-- **Data caveat:** all 120 pairs were written by Claude and only spot-checked by Ansh. They are hard cases, not a sample of real traffic, and the sets are small (a precision of 1.000 on the holdout means 0 wrong out of 8 hits).
+- **Data caveat:** all 120 pairs were written by Claude, and all labels were reviewed by Claude in a separate review (found correct; 2 borderline but acceptable: the green tea "best way" pair and the microwave egg "can I ... and how" pair). They were not checked by a human. They are hard cases, not a sample of real traffic, and the sets are small (a precision of 1.000 on the holdout means 0 wrong out of 8 hits).
 - **Result** (`benchmarks/tune_semantic.py`, BAAI/bge-small-en-v1.5, run 2026-12-08, 1 run; embeddings and the guard are deterministic):
 
   Dev (80 pairs, 35 same meaning), used to design the guard and pick the threshold:
