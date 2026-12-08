@@ -39,3 +39,8 @@
 - Routing chooses the model per request; aliases (`saferoute-fast/smart/auto`) let apps ask for a tier while config decides which real model that is.
 - A pure function (no I/O, same input, same output) is the easiest code to test: a table of example prompts and their expected tier covers it.
 - Response headers carry metadata (which model, why) without changing the JSON body that OpenAI SDKs parse.
+
+## 2026-12-08 — Phase 1: exact cache in Redis
+- A hash (SHA-256) turns any input into a fixed-size fingerprint; canonical JSON (sorted keys, no spaces) makes equal requests produce equal text, and so the same cache key.
+- TTL (time to live) makes Redis delete an entry after a set time, so stale answers expire and memory stays bounded.
+- "Fail open" means that when a helper system (here Redis) breaks, the request still goes through without it: the cache can only make things faster, never break them.
