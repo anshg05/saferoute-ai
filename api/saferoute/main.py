@@ -1,6 +1,7 @@
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
@@ -8,12 +9,21 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 from saferoute.cache.exact import ExactCache, cache_key, get_cache
+from saferoute.cache.semantic import SemanticCache, get_semantic_cache
 from saferoute.config import Settings, get_settings
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
 from saferoute.routing.router import UnknownAlias, route
 
-app = FastAPI(title="SafeRoute AI")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Create the semantic cache table and load the embedding model before serving.
+    await get_semantic_cache(get_settings()).warm_up()
+    yield
+
+
+app = FastAPI(title="SafeRoute AI", lifespan=lifespan)
 logger = logging.getLogger(__name__)
 
 
@@ -43,6 +53,7 @@ async def chat_completions(
     lookup: Annotated[Callable[[str], Provider], Depends(get_provider_lookup)],
     settings: Annotated[Settings, Depends(get_settings)],
     cache: Annotated[ExactCache, Depends(get_cache)],
+    semantic: Annotated[SemanticCache, Depends(get_semantic_cache)],
     response: Response,
     # Clients send "x-saferoute-cache: no" to skip the cache for one request.
     x_saferoute_cache: Annotated[str | None, Header()] = None,
@@ -58,15 +69,31 @@ async def chat_completions(
     extra = request.model_dump(exclude_unset=True, exclude={"model", "messages"})
 
     # shortcut: streaming skips the cache; replaying a cached answer as chunks comes later.
+    use_cache = not request.stream and x_saferoute_cache != "no"
     key = None
-    if cache.enabled and not request.stream and x_saferoute_cache != "no":
+    if use_cache and cache.enabled:
         # Key on the model after routing: what will actually answer, not the alias.
         key = cache_key(chosen.model, request.messages, extra)
         cached = await cache.get(key)
         if cached is not None:
             response.headers.update({**headers, "x-saferoute-cache": "hit"})
             return cached
-    headers["x-saferoute-cache"] = "miss" if key else "bypass"
+    # Exact first (cheap, always right), then semantic (reworded single-turn questions).
+    semantic_query = None
+    if use_cache:
+        semantic_query, hit = await semantic.lookup(
+            chosen.model, request.messages, extra
+        )
+        if hit is not None:
+            response.headers.update(
+                {
+                    **headers,
+                    "x-saferoute-cache": "semantic_hit",
+                    "x-saferoute-similarity": f"{hit.similarity:.4f}",
+                }
+            )
+            return hit.response
+    headers["x-saferoute-cache"] = "miss" if key or semantic_query else "bypass"
 
     provider_name, model = split_model(chosen.model)
     try:
@@ -78,8 +105,11 @@ async def chat_completions(
     try:
         if not request.stream:
             result = await provider.chat(model, request.messages, extra)
-            if key:  # only successful answers get here; errors raise above
+            # Only successful answers get here; errors raise above and are never cached.
+            if key:
                 await cache.set(key, result)
+            if semantic_query:
+                await semantic.store_answer(semantic_query, result)
             response.headers.update(headers)  # applies because we return a plain dict
             return result
         chunks = provider.stream(model, request.messages, extra)

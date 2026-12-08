@@ -103,3 +103,44 @@
 - **Decision:** when per-app API keys arrive, the app/tenant ID must be part of the cache key (and the `v1` key prefix bumped).
 - **Reason:** without it, one app could receive another app's cached answer, which leaks data between tenants (their prompts can contain private information).
 - **Alternative rejected:** a shared cache across apps to raise hit rates. The privacy risk outweighs the savings.
+
+## 2026-12-08 — Semantic cache with fastembed + Postgres/pgvector (Phase 1)
+- **Decision:** `cache/semantic.py` answers reworded single-turn questions (an optional system message plus exactly one user message, text only, non-streaming) from a stored answer. Each row stores the routed model, a hash of the system prompt plus all output-affecting fields (the exact cache's field rules), the user message's embedding (`BAAI/bge-small-en-v1.5`, 384 numbers, via fastembed), the response, and `created_at`. A lookup needs the same model and the same hash; it takes the nearest embedding by cosine similarity within the TTL (`CACHE_TTL_SECONDS`) and reuses it when similarity ≥ `SEMANTIC_THRESHOLD`. Order: exact cache → semantic cache → provider. Responses carry `x-saferoute-cache: semantic_hit` and `x-saferoute-similarity: 0.97xx`. `DATABASE_URL` unset means semantic caching is off.
+- **Reason:** only the user's wording may differ; the model, system prompt and settings must match exactly, so a hit can't come from a different persona or temperature. The exact cache runs first because it is cheaper (no embedding) and always right. A local embedding model costs nothing per request and sends no prompt to a third party.
+- **Driver:** asyncpg rather than psycopg 3. It has a connection pool built in (psycopg 3 needs the extra `psycopg_pool` package), and it is fast for async code. The vector is sent as pgvector text (`'[0.1,…]'::vector`), so the Python `pgvector` package isn't needed.
+- **Fail open:** embedding errors and Postgres errors (1s connect/query timeout) are logged and treated as a miss. Errors are never cached. Embedding runs in a worker thread (`asyncio.to_thread`) because it is CPU work and would otherwise block every other request.
+- **Alternative rejected:** a hosted embedding API (adds latency, cost and a third party that sees prompts); a separate vector database (Qdrant etc.), since Postgres with pgvector is already in the stack; caching multi-turn conversations, where a similar last message can need a very different answer.
+- **Shortcuts / limits:** exact nearest-neighbour scan inside one (model, context) group with a B-tree index, no vector index (HNSW) yet. Expired rows are never deleted. Content-part messages and streaming are not semantically cached. The tenant rule from the exact cache applies here too: when per-app keys arrive, the tenant ID must be part of the context hash.
+
+## 2026-12-08 — Schema created on startup, no migration tool yet (Phase 1)
+- **Decision:** on startup (FastAPI lifespan) the API runs `CREATE EXTENSION IF NOT EXISTS vector` plus `CREATE TABLE / INDEX IF NOT EXISTS semantic_cache`, and loads the embedding model. If Postgres isn't ready, startup still succeeds and the schema is created on first use.
+- **Reason:** one table, no data worth migrating yet; a migration tool (Alembic) would be more setup than the table itself.
+- **Alternative rejected:** Alembic now. It's worth adding once a second table or a schema change arrives.
+
+## 2026-12-08 — Postgres in Compose, published on 127.0.0.1 only (Phase 1)
+- **Decision:** Postgres publishes `127.0.0.1:5432:5432`. The Compose `api` service gets `DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}` and waits for Postgres to be healthy. The API healthcheck `start_period` is 120s because the first start downloads the embedding model.
+- **Reason:** same as Redis: uvicorn run outside Docker can use the database, and nothing on the network can.
+- **Alternative rejected:** a separate `DATABASE_URL` in `.env` for Compose. It would duplicate the credentials and could drift from `POSTGRES_*`.
+
+## 2026-12-08 — Semantic threshold 0.96, measured; cosine alone is not safe (Phase 1)
+- **Decision:** default `SEMANTIC_THRESHOLD` = 0.96.
+- **Data:** `benchmarks/semantic_pairs.jsonl`, 80 question pairs (35 same meaning, 45 different, mostly hard negatives: other country or year, increase vs decrease, list vs tuple, swapped direction). **The pairs were written by Claude and only spot-checked by Ansh**; they are a test of hard cases, not a sample of real traffic.
+- **Result** (`benchmarks/tune_semantic.py`, BAAI/bge-small-en-v1.5, run 2026-12-08, 1 run; embeddings are deterministic):
+
+  | threshold | precision | recall | wrong hits |
+  |---|---|---|---|
+  | 0.80 | 0.522 | 1.000 | 32 |
+  | 0.82 | 0.547 | 1.000 | 29 |
+  | 0.84 | 0.565 | 1.000 | 27 |
+  | 0.86 | 0.586 | 0.971 | 24 |
+  | 0.88 | 0.640 | 0.914 | 18 |
+  | 0.90 | 0.700 | 0.800 | 12 |
+  | 0.92 | 0.806 | 0.714 | 6 |
+  | 0.94 | 0.815 | 0.629 | 5 |
+  | 0.96 | 0.812 | 0.371 | 3 |
+  | 0.98 | 0.750 | 0.171 | 2 |
+
+  The most dangerous different-meaning pairs: "exchange rate USD to EUR" vs "EUR to USD" (0.997), "Celsius to Fahrenheit" vs "Fahrenheit to Celsius" (0.997), "enable" vs "disable dark mode" (0.975), "coffee good" vs "bad for health" (0.947), "center horizontally" vs "vertically" (0.944).
+- **Reason:** a wrong hit returns a confident wrong answer, so the count of wrong hits matters more than recall. 0.96 halves the wrong hits of 0.92 (3 vs 6). 0.98 removes only one more and loses half of the remaining real hits. The 0.92 starting value would have given 6 wrong answers on this set.
+- **Known risk:** no threshold reaches precision 1.0. Swapped-direction pairs score 0.997, above any useful threshold: the embedding sees the same words and misses the order. At 0.96, about 1 in 5 semantic hits on these hard pairs is wrong. Before relying on the semantic cache, add a guard after the similarity check, for example requiring the same numbers and key words in both questions, or a cross-encoder or LLM check. Until then it stays opt-in through `DATABASE_URL`.
+- **Alternative rejected:** keeping 0.92 without measuring (6 wrong hits here); choosing the threshold by recall.

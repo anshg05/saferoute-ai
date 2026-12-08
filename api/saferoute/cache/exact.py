@@ -25,19 +25,26 @@ IGNORED_FIELDS = frozenset({"stream", "stream_options", "user"})
 REDIS_TIMEOUT_SECONDS = 0.5
 
 
+def output_fields(extra: dict[str, Any]) -> dict[str, Any]:
+    """The request fields that can change the answer."""
+    return {k: v for k, v in extra.items() if k not in IGNORED_FIELDS}
+
+
+def fingerprint(data: Any) -> str:
+    """SHA-256 of canonical JSON: equal data, equal hash, whatever the key order."""
+    canonical = json.dumps(
+        data, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def cache_key(model: str, messages: list[dict[str, Any]], extra: dict[str, Any]) -> str:
-    """SHA-256 of canonical JSON of everything that affects the output.
+    """Hash of everything that affects the output.
 
     `model` is the resolved provider model (after routing), not the alias.
     """
-    fields = {k: v for k, v in extra.items() if k not in IGNORED_FIELDS}
-    canonical = json.dumps(
-        {"model": model, "messages": messages, "fields": fields},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
-    return KEY_PREFIX + hashlib.sha256(canonical.encode()).hexdigest()
+    data = {"model": model, "messages": messages, "fields": output_fields(extra)}
+    return KEY_PREFIX + fingerprint(data)
 
 
 class ExactCache:
