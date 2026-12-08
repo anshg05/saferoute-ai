@@ -60,3 +60,8 @@
 - **Reason:** apps see the same wire format as OpenAI whichever provider answers, and a client always gets an error it can parse, never a 500 or a stream cut off with no explanation. Waiting for the first chunk costs no latency: nothing could be shown before it anyway.
 - **Alternative rejected:** sending headers immediately. Then even a bad API key would look like a 200 with an error inside the stream, which OpenAI clients don't expect for request errors. Also rejected: buffering the whole answer and streaming it at the end, which defeats the point of streaming (time to first token).
 - **Not yet:** tool-call and thinking deltas from Anthropic are dropped (text only). `usage: null` on every non-final chunk (OpenAI does this with include_usage) is not added, since SDKs treat a missing field the same.
+
+## 2026-12-08 — Scripts call SafeRoute at 127.0.0.1, not localhost (Phase 1)
+- **Decision:** `try_saferoute.py` and `try_stream.py` use `base_url="http://127.0.0.1:8000/v1"`.
+- **Reason:** measured on Windows: `localhost` took 3.1s per request versus 0.49s with `127.0.0.1`. Windows resolves `localhost` to IPv6 `::1` first, and uvicorn by default listens only on IPv4 `127.0.0.1`, so every request waits about 2.6s for the IPv6 attempt to fail before falling back. This only affects running uvicorn directly; Docker publishes port 8000 on both IPv4 and IPv6.
+- **Alternative rejected:** making uvicorn listen on IPv6 too (`--host ::`). That changes how everyone starts the server, and binding to all addresses also exposes it to the local network.
