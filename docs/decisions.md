@@ -20,3 +20,25 @@
 - **Decision:** the endpoint gets its `AsyncOpenAI` client from `get_groq_client()` via `Depends`; settings load lazily on first request.
 - **Reason:** tests swap in a fake client with `app.dependency_overrides`, so they need no network and no API key.
 - **Alternative rejected:** a module-level client created at import — tests would need a real key set before importing, and mocking means patching globals.
+
+## 2026-12-08 — Provider adapters behind one interface (Phase 1)
+- **Decision:** `providers/base.py` defines `Provider.chat(model, messages, extra) -> OpenAI-format dict` and `ProviderError(status_code, body)`. `OpenAICompatProvider` serves Groq, Gemini, OpenRouter and Ollama; only the client's base URL and key change. `AnthropicProvider` translates in both directions. The endpoint knows only `Provider`.
+- **Reason:** routing, caching, fallback and guardrails can work on one shape, and a new provider is one adapter. Each SDK's own error type becomes `ProviderError`, so 4xx pass-through works the same for every provider.
+- **Alternative rejected:** `if provider == ...` branches in the endpoint, which every later feature would have to repeat; LiteLLM as the translation layer (against the project rule: core logic is ours).
+
+## 2026-12-08 — Provider chosen by model prefix (Phase 1)
+- **Decision:** the text before the first `/` names the provider (`groq/openai/gpt-oss-20b` → groq, `openai/gpt-oss-20b`). A model with no `/` goes to groq. An unknown provider, or a provider with no API key, gets a 400 whose message lists the valid prefixes or names the missing variable.
+- **Reason:** works with any OpenAI SDK (the model string is the only field every client lets you set), and it can be read at a glance. A 400 (not a 5xx) stops OpenAI SDK clients from retrying a request that can never succeed.
+- **Breaking change:** Phase 0 clients that sent `openai/gpt-oss-20b` now get a 400 (provider "openai" is unknown) and must send `groq/openai/gpt-oss-20b`.
+- **Alternative rejected:** a lookup table from model name to provider. It breaks every time a provider adds or retires a model.
+
+## 2026-12-08 — All provider keys optional; Ollama base URL configurable (Phase 1)
+- **Decision:** `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` and `ANTHROPIC_API_KEY` are all optional and checked only when that provider is used. Ollama needs no key; `OLLAMA_BASE_URL` (default `http://localhost:11434/v1`) exists because inside Docker the host is `host.docker.internal`, not `localhost`. Clients are created once per provider (`lru_cache`), so each provider reuses its connection pool.
+- **Reason:** you can run SafeRoute with any subset of providers. Making `GROQ_API_KEY` optional too means a missing key gives a clear 400 instead of a 500 on every request.
+- **Alternative rejected:** requiring every key at startup. Nobody has keys for all providers.
+
+## 2026-12-08 — Anthropic translation rules (Phase 1)
+- **Decision:** `system` and `developer` messages are joined into Anthropic's top-level `system`. `max_completion_tokens`, then `max_tokens`, then a default of 4096 fills Anthropic's required `max_tokens`. `stop` becomes `stop_sequences`. Every other field (temperature, top_p, top_k, ...) goes through `extra_body` unchanged. Responses map `stop_reason` to `finish_reason` (`max_tokens`→`length`, `tool_use`→`tool_calls`, `refusal`→`content_filter`, else `stop`) and `input_tokens`/`output_tokens` to `usage`. Anthropic error bodies pass through unchanged; OpenAI SDKs read `error.message` from them.
+- **Reason:** this follows the Phase 0 pass-through rule: the provider decides what it accepts. The Anthropic SDK we use no longer lists `temperature` as a named argument, so `extra_body` is also how such fields reach the API.
+- **Not yet:** tool calls, image parts in OpenAI shape, and streaming. Anthropic rejects these with its own 400 for now.
+- **Alternative rejected:** dropping OpenAI fields Anthropic doesn't support. Requests would fail silently instead of with a clear error.

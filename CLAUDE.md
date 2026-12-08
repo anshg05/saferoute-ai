@@ -41,4 +41,4 @@ shadcn/ui + Recharts (dashboard/).
 - Record every design decision in docs/decisions.md (decision, reason, alternative rejected).
 
 ## Current phase
-Phase 0: setup. (Update this line at the start of each phase.)
+Phase 1: gateway. (Update this line at the start of each phase.)

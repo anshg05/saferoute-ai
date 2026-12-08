@@ -1,11 +1,11 @@
-from functools import lru_cache
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Response
-from openai import APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, ConfigDict
 
-from saferoute.config import GROQ_BASE_URL, get_settings
+from saferoute.providers.base import Provider, ProviderError
+from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
 
 app = FastAPI(title="SafeRoute AI")
 
@@ -20,9 +20,9 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
 
 
-@lru_cache
-def get_groq_client() -> AsyncOpenAI:
-    return AsyncOpenAI(base_url=GROQ_BASE_URL, api_key=get_settings().groq_api_key)
+def get_provider_lookup() -> Callable[[str], Provider]:
+    """Dependency, so tests can swap in fake providers."""
+    return get_provider
 
 
 @app.get("/health")
@@ -33,23 +33,22 @@ def health() -> dict[str, str]:
 @app.post("/v1/chat/completions", response_model=None)
 async def chat_completions(
     request: ChatCompletionRequest,
-    client: Annotated[AsyncOpenAI, Depends(get_groq_client)],
+    lookup: Annotated[Callable[[str], Provider], Depends(get_provider_lookup)],
 ) -> dict[str, Any] | Response:
     if request.stream:
         raise HTTPException(status_code=400, detail="Streaming is not supported yet.")
+    provider_name, model = split_model(request.model)
+    try:
+        provider = lookup(provider_name)
+    except ProviderNotAvailable as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     extra = request.model_dump(exclude_unset=True, exclude={"model", "messages"})
     try:
-        # Other fields go in extra_body: the SDK rejects unknown kwargs, but extra_body
-        # is merged into the JSON as-is, so the provider sees them and decides.
-        completion = await client.chat.completions.create(
-            model=request.model, messages=request.messages, extra_body=extra
-        )
-    except APIStatusError as error:
+        return await provider.chat(model, request.messages, extra)
+    except ProviderError as error:
         # Pass the provider's error (e.g. 401 bad key, 429 rate limit) through unchanged.
         return Response(
-            content=error.response.content,
+            content=error.body,
             status_code=error.status_code,
             media_type="application/json",
         )
-    # exclude_unset keeps exactly the fields Groq sent, so the response is unchanged.
-    return completion.model_dump(exclude_unset=True)

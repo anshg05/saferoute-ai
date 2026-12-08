@@ -19,3 +19,8 @@
 - A workflow (YAML in `.github/workflows/`) runs on events like a push or pull request; it has jobs (each on a fresh VM) made of steps (commands or ready-made actions).
 - `uv sync --locked` fails if `uv.lock` is out of date with `pyproject.toml`, so CI catches dependency changes that were not locked.
 - Because tests mock Groq, CI needs no secrets; `permissions: contents: read` gives the workflow the least access it needs.
+
+## 2026-12-08 — Phase 1: provider adapters
+- The adapter pattern hides differences behind one interface: the endpoint calls `provider.chat(...)` and never knows whether it is talking to Groq or Anthropic.
+- Most providers copy the OpenAI API, so one class with a different `base_url` covers four of them. Anthropic needs real translation: system prompt location, required `max_tokens`, and a different response shape.
+- Mocking the network layer (`MockTransport`) while keeping the real SDK catches SDK-level mistakes that a fully fake client would hide. The Anthropic SDK uses `httpx2`, so its mocks come from there.
