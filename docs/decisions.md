@@ -43,13 +43,13 @@
 - **Not yet:** tool calls, image parts in OpenAI shape, and streaming. Anthropic rejects these with its own 400 for now.
 - **Alternative rejected:** dropping OpenAI fields Anthropic doesn't support. Requests would fail silently instead of with a clear error.
 
-## 2026-12-08 — Provider timeouts, no SDK retries, never 500 on provider failure (Phase 1)
+## 2026-12-08 â€” Provider timeouts, no SDK retries, never 500 on provider failure (Phase 1)
 - **Decision:** every provider client gets `timeout=PROVIDER_TIMEOUT_SECONDS` (default 30) and `max_retries=0`. Both adapters map the SDK's timeout error to 504 and its connection error to 502, with an OpenAI-style body `{"error": {"message": "Provider '<name>': timed out", "type": "provider_error"}}`.
 - **Reason:** in a real run a Gemini request hung about 10 minutes (SDK default 600s timeout plus 2 silent retries) and then crashed as a 500. A short timeout fails fast. 502/504 tell the client the upstream failed, not SafeRoute. Retries and fallback will be one gateway decision (the fallback task), not hidden inside each SDK.
 - **Alternative rejected:** keeping SDK retries. They multiply the wait and would fight our own fallback logic.
 - **Models:** `try_saferoute.py` pins `gemini/gemini-3.5-flash` and `openrouter/google/gemma-4-31b-it:free`, because `openrouter/auto` picked a paid model.
 
-## 2026-12-08 — Dev uses gemini-3.5-flash-lite; provider timeout stays 30s (Phase 1)
+## 2026-12-08 â€” Dev uses gemini-3.5-flash-lite; provider timeout stays 30s (Phase 1)
 - **Decision:** `try_saferoute.py` uses `gemini/gemini-3.5-flash-lite`. `PROVIDER_TIMEOUT_SECONDS` stays at 30.
 - **Reason:** isolation testing showed the earlier Gemini 504 was correct behaviour, not a SafeRoute bug. `gemini-3.5-flash` called directly (without SafeRoute) took 65.5s on the free tier; `gemini-3.5-flash-lite` through SafeRoute answered in 3.6s (single runs, not benchmarks). A gateway should fail fast so the app (and later our fallback) can try another provider; making every caller wait 60s+ for one slow model hides the problem.
 - **Alternative rejected:** raising the global timeout above 65s to fit flash. Every stuck request would then hold a connection for over a minute. A per-model or per-provider timeout can come later if a slow model is really needed.
