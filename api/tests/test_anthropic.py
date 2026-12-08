@@ -178,3 +178,192 @@ def test_timeout_and_connection_errors(
     assert json.loads(caught.value.body) == {
         "error": {"message": message, "type": "provider_error"}
     }
+
+
+# --- streaming ---------------------------------------------------------------
+
+
+def anthropic_sse(*events: dict[str, Any]) -> bytes:
+    return "".join(
+        f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events
+    ).encode()
+
+
+STREAM_EVENTS: list[dict[str, Any]] = [
+    {
+        "type": "message_start",
+        "message": {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-5-5",
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {"input_tokens": 12, "output_tokens": 1},
+        },
+    },
+    {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {"type": "text", "text": ""},
+    },
+    {"type": "ping"},
+    {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {"type": "text_delta", "text": "Hel"},
+    },
+    {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {"type": "text_delta", "text": "lo"},
+    },
+    {"type": "content_block_stop", "index": 0},
+    {
+        "type": "message_delta",
+        "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+        "usage": {"output_tokens": 5},
+    },
+    {"type": "message_stop"},
+]
+
+
+def stream(
+    events: list[dict[str, Any]], extra: dict[str, Any] | None = None
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Stream from a fake Anthropic API; return (sent JSON, collected chunks)."""
+    sent: dict[str, Any] = {}
+
+    def anthropic_api(request: httpx2.Request) -> httpx2.Response:
+        sent.update(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            content=anthropic_sse(*events),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    sdk = AsyncAnthropic(
+        api_key="test",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(anthropic_api)),
+    )
+
+    async def collect() -> list[dict[str, Any]]:
+        provider = AnthropicProvider(sdk)
+        return [
+            c
+            async for c in provider.stream(
+                "claude-haiku-5-5", [{"role": "user", "content": "Hi"}], extra or {}
+            )
+        ]
+
+    return sent, asyncio.run(collect())
+
+
+def test_stream_events_become_openai_chunks() -> None:
+    sent, chunks = stream(STREAM_EVENTS, {"stream": True})
+
+    assert sent["stream"] is True
+    assert {c["id"] for c in chunks} == {"msg_1"}
+    assert {c["object"] for c in chunks} == {"chat.completion.chunk"}
+    assert {c["model"] for c in chunks} == {"claude-haiku-5-5"}
+    assert [c["choices"][0]["delta"] for c in chunks] == [
+        {"role": "assistant", "content": ""},
+        {"content": "Hel"},
+        {"content": "lo"},
+        {},
+    ]
+    assert [c["choices"][0]["finish_reason"] for c in chunks] == [
+        None,
+        None,
+        None,
+        "stop",
+    ]
+    assert all("usage" not in c for c in chunks)  # only sent when asked for
+
+
+def test_stream_include_usage_adds_final_usage_chunk() -> None:
+    sent, chunks = stream(
+        STREAM_EVENTS, {"stream": True, "stream_options": {"include_usage": True}}
+    )
+
+    assert "stream_options" not in sent  # OpenAI-only; Anthropic would reject it
+    assert chunks[-1]["choices"] == []
+    assert chunks[-1]["usage"] == {
+        "prompt_tokens": 12,
+        "completion_tokens": 5,
+        "total_tokens": 17,
+    }
+
+
+def test_stream_max_tokens_finish_reason() -> None:
+    events = [
+        *STREAM_EVENTS[:6],
+        {
+            **STREAM_EVENTS[6],
+            "delta": {"stop_reason": "max_tokens", "stop_sequence": None},
+        },
+    ]
+    _, chunks = stream(events)
+
+    assert chunks[-1]["choices"][0]["finish_reason"] == "length"
+
+
+def test_error_event_mid_stream_raises_provider_error_with_body() -> None:
+    error = {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}
+
+    with pytest.raises(ProviderError) as caught:
+        stream([*STREAM_EVENTS[:4], error])
+
+    assert json.loads(caught.value.body) == error
+
+
+def test_stream_4xx_before_start_raises_provider_error() -> None:
+    error_body = {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": "bad"},
+    }
+
+    def anthropic_api(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(400, json=error_body)
+
+    sdk = AsyncAnthropic(
+        api_key="test",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(anthropic_api)),
+    )
+
+    async def first() -> dict[str, Any]:
+        return await anext(AnthropicProvider(sdk).stream("m", [], {}))
+
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(first())
+
+    assert caught.value.status_code == 400
+    assert json.loads(caught.value.body) == error_body
+
+
+@pytest.mark.parametrize(
+    ("network_error", "status"),
+    [(httpx2.ReadTimeout("slow"), 504), (httpx2.ConnectError("refused"), 502)],
+)
+def test_stream_timeout_and_connection_errors(
+    network_error: Exception, status: int
+) -> None:
+    def anthropic_api(request: httpx2.Request) -> httpx2.Response:
+        raise network_error
+
+    sdk = AsyncAnthropic(
+        api_key="test",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(anthropic_api)),
+    )
+
+    async def first() -> dict[str, Any]:
+        return await anext(AnthropicProvider(sdk).stream("m", [], {}))
+
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(first())
+
+    assert caught.value.status_code == status

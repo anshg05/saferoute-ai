@@ -29,3 +29,8 @@
 - Without a timeout, one stuck provider holds a request open for minutes. SDK defaults (600s plus retries) are built for scripts, not gateways.
 - 502 Bad Gateway means "could not reach the upstream"; 504 Gateway Timeout means "the upstream was too slow". Both say the fault is the provider's, not SafeRoute's.
 - `APITimeoutError` is a subclass of `APIConnectionError`, so the timeout `except` must come first or it would never run.
+
+## 2026-12-08 — Phase 1: streaming
+- SSE is a normal HTTP response that stays open; the server writes `data: ...` blocks separated by blank lines, and the client reads them as they come.
+- Once the first byte of a 200 response is sent, the status code is fixed, so errors before the first chunk become HTTP errors and errors after it become events inside the stream.
+- An async generator (`async def` with `yield`) produces values one at a time as they arrive; `await anext(gen)` pulls just the first one.

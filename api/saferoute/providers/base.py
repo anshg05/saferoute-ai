@@ -1,5 +1,6 @@
 import json
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from typing import Any
 
 
@@ -29,4 +30,14 @@ class Provider(ABC):
 
         `extra` holds every other request field (temperature, max_tokens, ...).
         Raises ProviderError when the provider returns an HTTP error.
+        """
+
+    @abstractmethod
+    def stream(
+        self, model: str, messages: list[dict[str, Any]], extra: dict[str, Any]
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Like chat, but yields OpenAI `chat.completion.chunk` dicts as they arrive.
+
+        Raises ProviderError on the first iteration if the provider fails before
+        streaming starts, so the caller can still answer with a normal HTTP error.
         """
