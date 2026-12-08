@@ -5,8 +5,13 @@ services:
     environment:
       # Inside Compose, Redis is reachable by its service name (overrides .env).
       REDIS_URL: redis://redis:6379
+      # Built from the POSTGRES_* values in .env (special characters in the password
+      # must be URL-encoded there).
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     depends_on:
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     ports:
       - "8000:8000"
@@ -16,7 +21,8 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
-      start_period: 5s
+      # First start downloads the embedding model (~130 MB) before serving.
+      start_period: 120s
 
   postgres:
     image: pgvector/pgvector:pg17
@@ -26,6 +32,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    ports:
+      # So uvicorn run outside Docker can reach it; 127.0.0.1 only, never the network.
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s

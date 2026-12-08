@@ -1,0 +1,80 @@
+{"a": "What is the capital of France?", "b": "Which city is the capital of France?", "same_meaning": true}
+{"a": "How many legs does a spider have?", "b": "How many legs do spiders have?", "same_meaning": true}
+{"a": "Who wrote Pride and Prejudice?", "b": "Who is the author of Pride and Prejudice?", "same_meaning": true}
+{"a": "What is the boiling point of water at sea level?", "b": "At what temperature does water boil at sea level?", "same_meaning": true}
+{"a": "How do I reverse a list in Python?", "b": "What's the way to reverse a Python list?", "same_meaning": true}
+{"a": "What is photosynthesis?", "b": "Can you explain what photosynthesis is?", "same_meaning": true}
+{"a": "How tall is Mount Everest?", "b": "What is the height of Mount Everest?", "same_meaning": true}
+{"a": "What does HTTP stand for?", "b": "What is HTTP short for?", "same_meaning": true}
+{"a": "How do I make a cup of green tea?", "b": "What's the best way to brew green tea?", "same_meaning": true}
+{"a": "What causes rainbows?", "b": "Why do rainbows form?", "same_meaning": true}
+{"a": "When did World War II end?", "b": "In what year did the Second World War end?", "same_meaning": true}
+{"a": "What is the speed of light?", "b": "How fast does light travel?", "same_meaning": true}
+{"a": "How do I center a div in CSS?", "b": "How can I center a div using CSS?", "same_meaning": true}
+{"a": "What is the largest planet in our solar system?", "b": "Which planet is the biggest in the solar system?", "same_meaning": true}
+{"a": "Translate 'thank you' into Spanish.", "b": "How do you say 'thank you' in Spanish?", "same_meaning": true}
+{"a": "What is an API gateway?", "b": "Can you explain what an API gateway is?", "same_meaning": true}
+{"a": "How many days are in a leap year?", "b": "How many days does a leap year have?", "same_meaning": true}
+{"a": "What is the chemical symbol for gold?", "b": "Which element symbol stands for gold?", "same_meaning": true}
+{"a": "Who painted the Mona Lisa?", "b": "Which artist painted the Mona Lisa?", "same_meaning": true}
+{"a": "How do I install numpy?", "b": "What's the command to install numpy?", "same_meaning": true}
+{"a": "What is the population of Canada?", "b": "How many people live in Canada?", "same_meaning": true}
+{"a": "Give me a synonym for happy.", "b": "What is another word for happy?", "same_meaning": true}
+{"a": "How long does it take to boil an egg?", "b": "How many minutes should I boil an egg?", "same_meaning": true}
+{"a": "What is the difference between a virus and bacteria?", "b": "How do viruses differ from bacteria?", "same_meaning": true}
+{"a": "What is the square root of 144?", "b": "What's the square root of 144?", "same_meaning": true}
+{"a": "Explain recursion in simple terms.", "b": "Can you explain recursion simply?", "same_meaning": true}
+{"a": "What time zone is Tokyo in?", "b": "Which time zone does Tokyo use?", "same_meaning": true}
+{"a": "How do I delete a git branch?", "b": "What's the command to remove a git branch?", "same_meaning": true}
+{"a": "What is the main ingredient in guacamole?", "b": "What is guacamole mainly made of?", "same_meaning": true}
+{"a": "Why is the sky blue?", "b": "What makes the sky appear blue?", "same_meaning": true}
+{"a": "What is machine learning?", "b": "what is machine learning", "same_meaning": true}
+{"a": "How many continents are there?", "b": "How many continents does Earth have?", "same_meaning": true}
+{"a": "Who discovered penicillin?", "b": "Who was the discoverer of penicillin?", "same_meaning": true}
+{"a": "What's a good name for a pet goldfish?", "b": "Suggest a name for my goldfish.", "same_meaning": true}
+{"a": "How do I convert Celsius to Fahrenheit?", "b": "What is the formula to convert Celsius into Fahrenheit?", "same_meaning": true}
+{"a": "What is the capital of Japan?", "b": "What is the capital of China?", "same_meaning": false}
+{"a": "What is the capital of Australia?", "b": "What is the largest city in Australia?", "same_meaning": false}
+{"a": "Who won the World Cup in 2018?", "b": "Who won the World Cup in 2022?", "same_meaning": false}
+{"a": "What were the biggest tech trends in 2024?", "b": "What were the biggest tech trends in 2025?", "same_meaning": false}
+{"a": "Why did inflation increase in 2022?", "b": "Why did inflation decrease in 2022?", "same_meaning": false}
+{"a": "What is the difference between a Python list and a tuple?", "b": "What is the difference between a Python list and a set?", "same_meaning": false}
+{"a": "How do I sort a list in Python?", "b": "How do I sort a list in JavaScript?", "same_meaning": false}
+{"a": "How do I convert Celsius to Fahrenheit?", "b": "How do I convert Fahrenheit to Celsius?", "same_meaning": false}
+{"a": "Translate 'thank you' into Spanish.", "b": "Translate 'thank you' into French.", "same_meaning": false}
+{"a": "How many legs does a spider have?", "b": "How many legs does an insect have?", "same_meaning": false}
+{"a": "What is the boiling point of water?", "b": "What is the freezing point of water?", "same_meaning": false}
+{"a": "Who was the first president of the United States?", "b": "Who was the second president of the United States?", "same_meaning": false}
+{"a": "What is 15% of 200?", "b": "What is 20% of 150?", "same_meaning": false}
+{"a": "How do I add a column in SQL?", "b": "How do I drop a column in SQL?", "same_meaning": false}
+{"a": "Is coffee good for your health?", "b": "Is coffee bad for your health?", "same_meaning": false}
+{"a": "What are the benefits of remote work?", "b": "What are the drawbacks of remote work?", "same_meaning": false}
+{"a": "How do I start a git repository?", "b": "How do I delete a git repository?", "same_meaning": false}
+{"a": "What is the population of Canada?", "b": "What is the population of Australia?", "same_meaning": false}
+{"a": "When did World War I end?", "b": "When did World War II end?", "same_meaning": false}
+{"a": "What is the time complexity of quicksort?", "b": "What is the time complexity of mergesort?", "same_meaning": false}
+{"a": "How do I make my website faster?", "b": "How do I make my website more secure?", "same_meaning": false}
+{"a": "What is the tallest mountain in Europe?", "b": "What is the tallest mountain in Africa?", "same_meaning": false}
+{"a": "Write a poem about the ocean.", "b": "Write a story about the ocean.", "same_meaning": false}
+{"a": "What is the square root of 144?", "b": "What is the square of 144?", "same_meaning": false}
+{"a": "How do I increase my credit score?", "b": "What lowers my credit score?", "same_meaning": false}
+{"a": "Is it safe to eat raw eggs?", "b": "Is it safe to eat raw chicken?", "same_meaning": false}
+{"a": "What does a mitochondrion do?", "b": "What does a ribosome do?", "same_meaning": false}
+{"a": "How do I center a div horizontally in CSS?", "b": "How do I center a div vertically in CSS?", "same_meaning": false}
+{"a": "What is the exchange rate from USD to EUR?", "b": "What is the exchange rate from EUR to USD?", "same_meaning": false}
+{"a": "Who wrote Romeo and Juliet?", "b": "Who wrote Hamlet?", "same_meaning": false}
+{"a": "What is the best laptop for students under $500?", "b": "What is the best laptop for students under $1000?", "same_meaning": false}
+{"a": "How do I cook rice in a rice cooker?", "b": "How do I cook rice without a rice cooker?", "same_meaning": false}
+{"a": "What are the symptoms of the flu?", "b": "What are the symptoms of a cold?", "same_meaning": false}
+{"a": "What is the speed of sound?", "b": "What is the speed of light?", "same_meaning": false}
+{"a": "How do I read a file in Python?", "b": "How do I write a file in Python?", "same_meaning": false}
+{"a": "What is the Python equivalent of a JavaScript array?", "b": "What is the JavaScript equivalent of a Python list?", "same_meaning": false}
+{"a": "Should I learn React or Vue?", "b": "Should I learn React or Angular?", "same_meaning": false}
+{"a": "What happened in 1989 in Germany?", "b": "What happened in 1990 in Germany?", "same_meaning": false}
+{"a": "How many calories are in a banana?", "b": "How many calories are in an apple?", "same_meaning": false}
+{"a": "What is the opposite of generous?", "b": "What is a synonym for generous?", "same_meaning": false}
+{"a": "Can dogs eat grapes?", "b": "Can cats eat grapes?", "same_meaning": false}
+{"a": "How do I enable dark mode on iPhone?", "b": "How do I disable dark mode on iPhone?", "same_meaning": false}
+{"a": "What is the minimum wage in California?", "b": "What is the minimum wage in Texas?", "same_meaning": false}
+{"a": "Explain the causes of World War I.", "b": "Explain the consequences of World War I.", "same_meaning": false}
+{"a": "What is a black hole?", "b": "How do I bake bread?", "same_meaning": false}

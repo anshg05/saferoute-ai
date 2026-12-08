@@ -5,7 +5,9 @@ description = "OpenAI-compatible control layer between AI apps and LLM providers
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "anthropic>=2.18.0",
+    "asyncpg>=0.32.0",
     "fastapi>=0.165.2",
+    "fastembed>=0.9.1",
     "httpx>=0.29.0",
     "openai>=3.65.0",
     "pydantic>=2.14.4",

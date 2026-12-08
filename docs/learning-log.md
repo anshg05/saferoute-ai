@@ -25,7 +25,7 @@
 - Most providers copy the OpenAI API, so one class with a different `base_url` covers four of them. Anthropic needs real translation: system prompt location, required `max_tokens`, and a different response shape.
 - Mocking the network layer (`MockTransport`) while keeping the real SDK catches SDK-level mistakes that a fully fake client would hide. The Anthropic SDK uses `httpx2`, so its mocks come from there.
 
-## 2026-12-08 � Phase 1: timeouts and upstream errors
+## 2026-12-08 — Phase 1: timeouts and upstream errors
 - Without a timeout, one stuck provider holds a request open for minutes. SDK defaults (600s plus retries) are built for scripts, not gateways.
 - 502 Bad Gateway means "could not reach the upstream"; 504 Gateway Timeout means "the upstream was too slow". Both say the fault is the provider's, not SafeRoute's.
 - `APITimeoutError` is a subclass of `APIConnectionError`, so the timeout `except` must come first or it would never run.
@@ -44,3 +44,13 @@
 - A hash (SHA-256) turns any input into a fixed-size fingerprint; canonical JSON (sorted keys, no spaces) makes equal requests produce equal text, and so the same cache key.
 - TTL (time to live) makes Redis delete an entry after a set time, so stale answers expire and memory stays bounded.
 - "Fail open" means that when a helper system (here Redis) breaks, the request still goes through without it: the cache can only make things faster, never break them.
+
+## 2026-12-08 — Phase 1: semantic cache
+- An embedding turns text into a list of numbers that captures its meaning; cosine similarity (1.0 = same direction) says how close two meanings are, and pgvector finds the nearest one in SQL.
+- Embeddings see topic better than detail: "USD to EUR" and "EUR to USD" scored 0.997. Measuring on hard negatives before picking a threshold showed no threshold is fully safe.
+- CPU-heavy work (running the embedding model) goes in a thread with `asyncio.to_thread`, so one request doesn't freeze all the others.
+
+## 2026-12-08 — Phase 1: semantic cache guard and holdout data
+- If you design a rule while looking at a data set, that set can't tell you whether the rule works; a holdout set written beforehand (and committed first) can.
+- Fix the rule for picking a setting before seeing the results, and pick it on the dev set only, so the holdout stays a fair test.
+- Cheap text rules (same numbers, no negation/opposite mismatch, same word order) removed every wrong hit in our sets, but at a real cost in recall: safety and hit rate pull in opposite directions.

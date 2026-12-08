@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     # Exact response cache. Not set: caching is off (every response says "bypass").
     redis_url: str | None = None
     cache_ttl_seconds: int = 3600
+    # Postgres (semantic cache storage now, more later).
+    database_url: str | None = None
+    # Semantic cache: off by default, because a wrong hit returns a confident wrong
+    # answer (see docs/decisions.md). Needs DATABASE_URL too.
+    semantic_cache_enabled: bool = False
+    # Min cosine similarity to reuse an answer (the guard checks every match too).
+    # Picked with benchmarks/tune_semantic.py on the dev pairs; tables in docs/decisions.md.
+    semantic_threshold: float = 0.94
 
 
 @lru_cache
