@@ -34,3 +34,8 @@
 - SSE is a normal HTTP response that stays open; the server writes `data: ...` blocks separated by blank lines, and the client reads them as they come.
 - Once the first byte of a 200 response is sent, the status code is fixed, so errors before the first chunk become HTTP errors and errors after it become events inside the stream.
 - An async generator (`async def` with `yield`) produces values one at a time as they arrive; `await anext(gen)` pulls just the first one.
+
+## 2026-12-08 — Phase 1: aliases and rule-based routing
+- Routing chooses the model per request; aliases (`saferoute-fast/smart/auto`) let apps ask for a tier while config decides which real model that is.
+- A pure function (no I/O, same input, same output) is the easiest code to test: a table of example prompts and their expected tier covers it.
+- Response headers carry metadata (which model, why) without changing the JSON body that OpenAI SDKs parse.

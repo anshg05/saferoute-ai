@@ -65,3 +65,19 @@
 - **Decision:** `try_saferoute.py` and `try_stream.py` use `base_url="http://127.0.0.1:8000/v1"`.
 - **Reason:** measured on Windows: `localhost` took 3.1s per request versus 0.49s with `127.0.0.1`. Windows resolves `localhost` to IPv6 `::1` first, and uvicorn by default listens only on IPv4 `127.0.0.1`, so every request waits about 2.6s for the IPv6 attempt to fail before falling back. This only affects running uvicorn directly; Docker publishes port 8000 on both IPv4 and IPv6.
 - **Alternative rejected:** making uvicorn listen on IPv6 too (`--host ::`). That changes how everyone starts the server, and binding to all addresses also exposes it to the local network.
+
+## 2026-12-08 — Model aliases and a rule-based router (Phase 1)
+- **Decision:** three aliases. `saferoute-fast` → `CHEAP_MODEL` (default `groq/openai/gpt-oss-20b`), `saferoute-smart` → `STRONG_MODEL` (default `groq/openai/gpt-oss-120b`), `saferoute-auto` → `routing/rules.py` decides. Any other `saferoute-*` name is a 400 that lists the aliases. Every other model name is used as before (route `direct`).
+- **Reason:** apps name a tier, not a vendor model, so changing models is a config change, not an app release. Both models come from config, so a retired model is fixed without touching code.
+- **Alternative rejected:** hardcoding model IDs in the router. A retired model has already broken us once.
+
+## 2026-12-08 — Routing rules: first match wins, cheap by default (Phase 1)
+- **Decision:** `decide(messages)` is a pure function that returns a tier (`cheap`/`strong`) and a reason. Rules in order: long prompt (≥ 2000 estimated tokens, at 4 characters per token, all messages) → code detected (fences, `def`/`class`/`import`, arrow functions, SQL, tracebacks…) → math detected (LaTeX, equations with a variable, arithmetic chains, `x^2`, math words) → reasoning keywords ("step by step", "prove", "analyze", "compare", "pros and cons"…) → long conversation (≥ 12 user/assistant messages) → otherwise `cheap:simple`. Content rules read only user messages; system prompts often mention code or analysis even when the request is easy. All thresholds and patterns sit at the top of `rules.py`.
+- **Reason:** rules are instant, free, deterministic and testable from a table of example prompts, and every decision carries a readable reason. Defaulting to cheap keeps costs down; when in doubt on content, a rule that fires errs towards strong.
+- **Alternative rejected:** an LLM or embedding classifier for now. It adds latency and cost per request, needs labelled data and is hard to debug. It can be measured against these rules later. Also rejected: a real tokenizer for the length estimate, which needs a new dependency and differs per provider; a threshold only needs a rough count.
+- **Known limits:** the patterns are English-only and keyword-based ("compare" in a trivial question still goes strong), and the arithmetic rule ignores single operations like `2+2`.
+
+## 2026-12-08 — Route visible in response headers (Phase 1)
+- **Decision:** every chat completion response (JSON, streaming, and provider errors after routing) carries `x-saferoute-model` (e.g. `groq/openai/gpt-oss-120b`) and `x-saferoute-route` (e.g. `strong:code_detected`, `cheap:alias`, `direct`). The body stays exactly OpenAI-format.
+- **Reason:** you can see what the gateway did with any HTTP client, without breaking OpenAI SDK parsing. Headers are sent before the stream starts, so they work for streaming too.
+- **Alternative rejected:** adding fields to the response body. Strict clients may reject unknown fields, and it changes the OpenAI shape.

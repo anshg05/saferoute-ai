@@ -7,6 +7,7 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
+from saferoute.config import Settings, get_settings
 from saferoute.main import app, get_provider_lookup
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.openai_compat import OpenAICompatProvider
@@ -62,6 +63,10 @@ class FakeProvider(Provider):
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
+    # Never read the developer's real .env in tests.
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, cheap_model="groq/cheap", strong_model="anthropic/strong"
+    )
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -363,3 +368,73 @@ def test_non_streaming_request_is_not_streamed(client: TestClient) -> None:
     response = client.post("/v1/chat/completions", json={"model": "m", "messages": []})
 
     assert response.json() == GROQ_RESPONSE
+
+
+# --- routing headers ----------------------------------------------------------
+
+
+def test_non_streaming_response_has_route_headers(client: TestClient) -> None:
+    fake = FakeProvider(GROQ_RESPONSE)
+    asked = use_providers(lambda name: fake)
+    body = {"model": "saferoute-auto", "messages": [{"role": "user", "content": "Hi"}]}
+
+    response = client.post("/v1/chat/completions", json=body)
+
+    assert response.headers["x-saferoute-model"] == "groq/cheap"
+    assert response.headers["x-saferoute-route"] == "cheap:simple"
+    assert response.json() == GROQ_RESPONSE  # body untouched
+    assert asked == ["groq"]
+    assert fake.sent is not None and fake.sent[0] == "cheap"
+
+
+def test_streaming_response_has_route_headers(client: TestClient) -> None:
+    fake = FakeProvider(GROQ_RESPONSE, [chunk("Hi")])
+    asked = use_providers(lambda name: fake)
+    body = {
+        "model": "saferoute-auto",
+        "messages": [{"role": "user", "content": "Compare A and B"}],
+        "stream": True,
+    }
+
+    response = client.post("/v1/chat/completions", json=body)
+
+    assert response.headers["x-saferoute-model"] == "anthropic/strong"
+    assert response.headers["x-saferoute-route"] == "strong:reasoning_keywords"
+    assert events(response.text) == [chunk("Hi"), "[DONE]"]
+    assert asked == ["anthropic"]
+
+
+def test_direct_model_and_provider_error_have_route_headers(client: TestClient) -> None:
+    use_providers(lambda name: FakeProvider(ProviderError(429, b'{"error": {}}')))
+
+    response = client.post(
+        "/v1/chat/completions", json={"model": "groq/llama", "messages": []}
+    )
+
+    assert response.status_code == 429
+    assert response.headers["x-saferoute-model"] == "groq/llama"
+    assert response.headers["x-saferoute-route"] == "direct"
+
+
+def test_alias_models_come_from_config(client: TestClient) -> None:
+    asked = use_providers(lambda name: FakeProvider(GROQ_RESPONSE))
+
+    fast = client.post(
+        "/v1/chat/completions", json={"model": "saferoute-fast", "messages": []}
+    )
+    smart = client.post(
+        "/v1/chat/completions", json={"model": "saferoute-smart", "messages": []}
+    )
+
+    assert fast.headers["x-saferoute-route"] == "cheap:alias"
+    assert smart.headers["x-saferoute-model"] == "anthropic/strong"
+    assert asked == ["groq", "anthropic"]
+
+
+def test_unknown_alias_is_a_clear_400(client: TestClient) -> None:
+    response = client.post(
+        "/v1/chat/completions", json={"model": "saferoute-turbo", "messages": []}
+    )
+
+    assert response.status_code == 400
+    assert "saferoute-auto" in response.json()["detail"]
