@@ -1,0 +1,40 @@
+{"a": "How long should I rest a steak after cooking?", "b": "How many minutes should a steak rest after it's cooked?", "same_meaning": true}
+{"a": "What is the national animal of Scotland?", "b": "Which animal is Scotland's national animal?", "same_meaning": true}
+{"a": "How do I check my Go version?", "b": "What command shows which version of Go I have?", "same_meaning": true}
+{"a": "What is a Roth IRA?", "b": "Can you explain what a Roth IRA is?", "same_meaning": true}
+{"a": "How many players are on a basketball team on the court?", "b": "How many basketball players from one team are on the court at once?", "same_meaning": true}
+{"a": "What is the official language of Brazil?", "b": "Which language is officially spoken in Brazil?", "same_meaning": true}
+{"a": "How do I take a screenshot on a Mac?", "b": "What's the way to take a screenshot on a Mac?", "same_meaning": true}
+{"a": "What is the main cause of tides?", "b": "What mainly causes ocean tides?", "same_meaning": true}
+{"a": "Who invented the telephone?", "b": "Who is credited with inventing the telephone?", "same_meaning": true}
+{"a": "What does a VPN do?", "b": "What is the purpose of a VPN?", "same_meaning": true}
+{"a": "How do I list running Docker containers?", "b": "Which command lists the Docker containers that are running?", "same_meaning": true}
+{"a": "What is the freezing point of seawater?", "b": "At what temperature does seawater freeze?", "same_meaning": true}
+{"a": "Recommend a book about habits.", "b": "Can you suggest a good book on habits?", "same_meaning": true}
+{"a": "What is the plural of cactus?", "b": "What's the plural form of cactus?", "same_meaning": true}
+{"a": "How do I unclog a kitchen sink?", "b": "What's the best way to unblock a kitchen sink?", "same_meaning": true}
+{"a": "What is the distance from the Earth to the Moon?", "b": "How far away is the Moon from the Earth?", "same_meaning": true}
+{"a": "What is a mutual fund?", "b": "what's a mutual fund", "same_meaning": true}
+{"a": "How do I hard boil an egg in a microwave?", "b": "Can I hard boil an egg using a microwave, and how?", "same_meaning": true}
+{"a": "What are the primary colors?", "b": "Which colors are the primary colors?", "same_meaning": true}
+{"a": "How do I rename a file in Linux?", "b": "What is the Linux command to rename a file?", "same_meaning": true}
+{"a": "What is the capital of Peru?", "b": "What is the capital of Chile?", "same_meaning": false}
+{"a": "How do I check my Go version?", "b": "How do I check my Rust version?", "same_meaning": false}
+{"a": "Who won the Super Bowl in 2021?", "b": "Who won the Super Bowl in 2023?", "same_meaning": false}
+{"a": "How do I upload a file to Google Drive?", "b": "How do I download a file from Google Drive?", "same_meaning": false}
+{"a": "Is it safe to drink tap water in Mexico?", "b": "Is it not safe to drink tap water in Mexico?", "same_meaning": false}
+{"a": "How do I convert kilometers to miles?", "b": "How do I convert miles to kilometers?", "same_meaning": false}
+{"a": "What are the advantages of electric cars?", "b": "What are the disadvantages of electric cars?", "same_meaning": false}
+{"a": "How do I turn on Bluetooth on Windows?", "b": "How do I turn off Bluetooth on Windows?", "same_meaning": false}
+{"a": "What is the plural of cactus?", "b": "What is the plural of octopus?", "same_meaning": false}
+{"a": "How many players are on a soccer team?", "b": "How many players are on a rugby team?", "same_meaning": false}
+{"a": "Who invented the telephone?", "b": "Who invented the light bulb?", "same_meaning": false}
+{"a": "How do I list running Docker containers?", "b": "How do I stop running Docker containers?", "same_meaning": false}
+{"a": "What is the official language of Brazil?", "b": "What is the official language of Argentina?", "same_meaning": false}
+{"a": "Should I buy or rent a house?", "b": "Should I sell or rent my house?", "same_meaning": false}
+{"a": "How much does it cost to fly from London to Paris?", "b": "How much does it cost to fly from Paris to London?", "same_meaning": false}
+{"a": "What is a Roth IRA?", "b": "What is a traditional IRA?", "same_meaning": false}
+{"a": "How do I encrypt a zip file?", "b": "How do I decrypt a zip file?", "same_meaning": false}
+{"a": "What is the boiling point of ethanol?", "b": "What is the boiling point of methanol?", "same_meaning": false}
+{"a": "How do I lose 5 kg in a month?", "b": "How do I lose 10 kg in a month?", "same_meaning": false}
+{"a": "Why do cats purr?", "b": "Why do dogs bark?", "same_meaning": false}
