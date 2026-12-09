@@ -7,8 +7,9 @@ model wrote which. "hard" = the cheap answer is clearly worse; otherwise "easy".
 Resumable: each finished prompt is appended to labels.jsonl at once, and a rerun skips
 those. Stop it any time (Ctrl+C); at most one prompt's calls are redone.
 Run from the repo root, with the server running:
-    uv run --project api python benchmarks/router/label.py --limit 20
-    uv run --project api python benchmarks/router/label.py --cost
+    uv run --project api python benchmarks/router/label.py --limit 20 --max-usd 4.50
+    uv run --project api python benchmarks/router/label.py --rejudge 50
+    uv run --project api python benchmarks/router/label.py --report
 """
 
 import argparse
@@ -17,6 +18,8 @@ import json
 import random
 import sys
 import time
+from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,10 @@ from gateway import gateway_client
 
 PROMPTS = HERE / "prompts.jsonl"
 LABELS = HERE / "labels.jsonl"
+REJUDGE = HERE / "rejudge.jsonl"
+REJUDGE_SEED = 20261209
+# First labelling request in the request log (pilot); spend is counted from here.
+SPEND_SINCE = datetime(2026, 12, 9, 8, 45, tzinfo=UTC)
 CHEAP = "groq/openai/gpt-oss-20b"
 STRONG = "groq/openai/gpt-oss-120b"
 JUDGE = "anthropic/claude-sonnet-5-5"
@@ -99,6 +106,34 @@ def cheap_vs_strong(verdict: str, cheap_is: str) -> str:
     return "better" if verdict == cheap_is else "worse"
 
 
+def judge(
+    client: OpenAI, prompt: str, answers: dict[str, Any], cheap_is: str
+) -> tuple[str, str, str]:
+    """Show both answers (cheap as letter `cheap_is`); returns verdict, reason, id."""
+    a, b = ("cheap", "strong") if cheap_is == "A" else ("strong", "cheap")
+    judge_prompt = JUDGE_PROMPT.format(
+        prompt=prompt, a=answers[a]["text"], b=answers[b]["text"]
+    )
+    reply, request_id = call(
+        client,
+        JUDGE,
+        [{"role": "user", "content": judge_prompt}],
+        # Sonnet 5.5 rejects temperature (400); its default thinking counts toward this.
+        max_tokens=4000,
+    )
+    verdict, reason = parse_verdict(reply.choices[0].message.content or "")
+    return verdict, reason, request_id
+
+
+def cohen_kappa(pairs: list[tuple[str, str]]) -> float:
+    """Agreement between two ratings of the same items, corrected for chance."""
+    n = len(pairs)
+    observed = sum(x == y for x, y in pairs) / n
+    first, second = Counter(x for x, _ in pairs), Counter(y for _, y in pairs)
+    expected = sum(first[k] * second[k] for k in first) / (n * n)
+    return 1.0 if expected == 1 else (observed - expected) / (1 - expected)
+
+
 def label_one(client: OpenAI, item: dict[str, Any]) -> dict[str, Any]:
     question = [{"role": "user", "content": item["prompt"]}]
     answers, request_ids = {}, []
@@ -114,19 +149,8 @@ def label_one(client: OpenAI, item: dict[str, Any]) -> dict[str, Any]:
 
     # Seeded by the prompt id, so a rerun shows the judge the same order.
     cheap_is = random.Random(item["id"]).choice("AB")
-    a, b = ("cheap", "strong") if cheap_is == "A" else ("strong", "cheap")
-    judge_prompt = JUDGE_PROMPT.format(
-        prompt=item["prompt"], a=answers[a]["text"], b=answers[b]["text"]
-    )
-    reply, request_id = call(
-        client,
-        JUDGE,
-        [{"role": "user", "content": judge_prompt}],
-        # Sonnet 5.5 rejects temperature (400); its default thinking counts toward this.
-        max_tokens=4000,
-    )
+    verdict, reason, request_id = judge(client, item["prompt"], answers, cheap_is)
     request_ids.append(request_id)
-    verdict, reason = parse_verdict(reply.choices[0].message.content or "")
     cheap = cheap_vs_strong(verdict, cheap_is)
     return {
         "id": item["id"],
@@ -150,72 +174,177 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in file if line.strip()]
 
 
-def run(limit: int | None) -> None:
+def spent_usd() -> float:
+    """Request-log spend on the three label models since labelling began."""
+    import asyncpg
+
+    from saferoute.config import get_settings
+
+    async def query() -> float:
+        conn = await asyncpg.connect(get_settings().database_url, timeout=5)
+        try:
+            value = await conn.fetchval(
+                "SELECT coalesce(sum(cost_usd), 0) FROM request_logs "
+                "WHERE created_at >= $1 AND final_model = ANY($2::text[])",
+                SPEND_SINCE,
+                [CHEAP, STRONG, JUDGE],
+            )
+        finally:
+            await conn.close()
+        return float(value)
+
+    return asyncio.run(query())
+
+
+def over_budget(max_usd: float | None) -> bool:
+    if max_usd is None:
+        return False
+    spent = spent_usd()
+    if spent >= max_usd:
+        print(f"STOPPED: request log shows ${spent:.4f} spent, limit ${max_usd:.2f}.")
+        return True
+    return False
+
+
+def append(path: Path, row: dict[str, Any]) -> None:
+    with path.open("a", encoding="utf-8", newline="\n") as file:
+        file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def run(limit: int | None, max_usd: float | None) -> None:
     done = {row["id"] for row in read_jsonl(LABELS)}
     todo = [p for p in read_jsonl(PROMPTS) if p["id"] not in done][:limit]
     print(f"{len(done)} already labelled, {len(todo)} to do now.")
     client = gateway_client()  # sends SAFEROUTE_API_KEY from .env (never printed)
     failed = 0
     for number, item in enumerate(todo, 1):
+        if over_budget(max_usd):
+            break
         try:
             row = label_one(client, item)
         except (APIStatusError, RuntimeError, ValueError, KeyError) as error:
             failed += 1  # not saved, so the next run tries it again
             print(f"[{number}/{len(todo)}] {item['id']}: FAILED {error}")
             continue
-        with LABELS.open("a", encoding="utf-8", newline="\n") as file:
-            file.write(json.dumps(row, ensure_ascii=False) + "\n")
+        append(LABELS, row)
         print(
             f"[{number}/{len(todo)}] {item['id']}: {row['label']} "
-            f"(cheap {row['cheap_vs_strong']})"
+            f"(cheap {row['cheap_vs_strong']})",
+            flush=True,
         )
     print(f"Done. {failed} failed (rerun to retry them).")
 
 
-async def show_cost() -> None:
-    """Split, and the cost of the labelled prompts from the request log."""
-    import asyncpg
+def rejudge(count: int, max_usd: float | None) -> None:
+    """Judge `count` random labelled prompts again, with the A/B order swapped."""
+    labels = sorted(read_jsonl(LABELS), key=lambda row: row["id"])
+    prompts = {p["id"]: p["prompt"] for p in read_jsonl(PROMPTS)}
+    sample = random.Random(REJUDGE_SEED).sample(labels, count)
+    done = {row["id"] for row in read_jsonl(REJUDGE)}
+    client = gateway_client()
+    for number, row in enumerate(sample, 1):
+        if row["id"] in done:
+            continue
+        if over_budget(max_usd):
+            break
+        swapped = "B" if row["cheap_was"] == "A" else "A"
+        try:
+            verdict, reason, request_id = judge(
+                client, prompts[row["id"]], row["answers"], swapped
+            )
+        except (APIStatusError, RuntimeError, ValueError, KeyError) as error:
+            print(f"[{number}/{count}] {row['id']}: FAILED {error}")
+            continue
+        second = cheap_vs_strong(verdict, swapped)
+        append(
+            REJUDGE,
+            {
+                "id": row["id"],
+                "source": row["source"],
+                "first": row["cheap_vs_strong"],
+                "second": second,
+                "cheap_was": swapped,
+                "judge_verdict": verdict,
+                "reason": reason,
+                "request_id": request_id,
+            },
+        )
+        print(f"[{number}/{count}] {row['id']}: {row['cheap_vs_strong']} -> {second}")
 
-    from saferoute.config import get_settings
+
+def pct(part: int, whole: int) -> str:
+    return f"{part}/{whole} ({100 * part / whole:.0f}%)" if whole else "0/0"
+
+
+def report() -> None:
+    from saferoute.routing.rules import decide
 
     rows = read_jsonl(LABELS)
-    if not rows:
-        sys.exit("No labels yet.")
-    hard = sum(row["label"] == "hard" for row in rows)
-    print(f"{len(rows)} labelled: {hard} hard, {len(rows) - hard} easy")
-    ids = [request_id for row in rows for request_id in row["request_ids"]]
-    conn = await asyncpg.connect(get_settings().database_url, timeout=5)
-    try:
-        by_model = await conn.fetch(
-            "SELECT final_model, count(*) AS calls, sum(cost_usd) AS usd, "
-            "count(*) FILTER (WHERE cost_usd IS NULL) AS unpriced "
-            "FROM request_logs WHERE request_id = ANY($1::uuid[]) "
-            "GROUP BY final_model ORDER BY usd DESC NULLS LAST",
-            ids,
+    prompts = {p["id"]: p["prompt"] for p in read_jsonl(PROMPTS)}
+    print(f"Labelled {len(rows)} of {len(prompts)} prompts.\n")
+    print(f"{'source':8} {'n':>4}  {'hard':>11}  {'cheap better':>12}  rules agree")
+    for source in ["all", *sorted({row["source"] for row in rows})]:
+        group = [r for r in rows if source in ("all", r["source"])]
+        hard = sum(r["label"] == "hard" for r in group)
+        better = sum(r["cheap_vs_strong"] == "better" for r in group)
+        # The rules router "agrees" when it sends hard prompts to strong, easy to cheap.
+        rules = Counter(
+            (decide([{"role": "user", "content": prompts[r["id"]]}]).tier, r["label"])
+            for r in group
         )
-    finally:
-        await conn.close()
-    total = sum(r["usd"] or 0 for r in by_model)
-    for r in by_model:
+        agree = rules["strong", "hard"] + rules["cheap", "easy"]
         print(
-            f"  {r['final_model']:32} {r['calls']:>4} calls  ${r['usd'] or 0:.4f}"
-            + (f"  ({r['unpriced']} unpriced)" if r["unpriced"] else "")
+            f"{source:8} {len(group):>4}  {pct(hard, len(group)):>11}  "
+            f"{pct(better, len(group)):>12}  {pct(agree, len(group))}  "
+            f"[strong&hard {rules['strong', 'hard']}, strong&easy "
+            f"{rules['strong', 'easy']}, cheap&hard {rules['cheap', 'hard']}, "
+            f"cheap&easy {rules['cheap', 'easy']}]"
         )
-    found = sum(r["calls"] for r in by_model)
-    print(f"  total ${total:.4f} for {len(rows)} prompts ({found}/{len(ids)} logged)")
-    print(f"  projected for 500: ${total / len(rows) * 500:.2f}")
+
+    second = read_jsonl(REJUDGE)
+    if second:
+        pairs = [(r["first"], r["second"]) for r in second]
+        same = sum(x == y for x, y in pairs)
+        flips = sum((x == "worse") != (y == "worse") for x, y in pairs)
+        print(f"\nRe-judged with A/B swapped: {len(pairs)} prompts")
+        print(
+            f"  3-way agreement {pct(same, len(pairs))}, kappa {cohen_kappa(pairs):.2f}"
+        )
+        hard_pairs = [(x == "worse", y == "worse") for x, y in pairs]
+        print(
+            f"  hard/easy label agreement {pct(len(pairs) - flips, len(pairs))}, "
+            f"kappa {cohen_kappa(hard_pairs):.2f}"
+        )
+        kinds = ("worse", "equal", "better")
+        print("  first \\ second " + "".join(f"{k:>8}" for k in kinds))
+        for x in kinds:
+            line = "".join(f"{sum(p == (x, y) for p in pairs):>8}" for y in kinds)
+            print(f"  {x:15}{line}")
+
+    print(f"\nRequest-log spend on {CHEAP}, {STRONG}, {JUDGE}")
+    print(
+        f"since labelling began ({SPEND_SINCE:%Y-%m-%d %H:%M} UTC): ${spent_usd():.4f}"
+    )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--limit", type=int, help="label at most this many now")
-    parser.add_argument("--cost", action="store_true", help="show split and cost")
+    parser.add_argument("--limit", type=int, help="label at most this many MORE")
+    parser.add_argument(
+        "--max-usd", type=float, help="stop once the log shows this spent"
+    )
+    parser.add_argument(
+        "--rejudge", type=int, metavar="N", help="re-judge N, A/B swapped"
+    )
+    parser.add_argument("--report", action="store_true", help="split, agreement, cost")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    if args.cost:
-        asyncio.run(show_cost())
+    if args.report:
+        report()
+    elif args.rejudge:
+        rejudge(args.rejudge, args.max_usd)
     else:
-        run(args.limit)
+        run(args.limit, args.max_usd)
 
 
 if __name__ == "__main__":

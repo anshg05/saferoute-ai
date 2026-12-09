@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks" / "router"))
-from label import cheap_vs_strong, parse_verdict
+from label import cheap_vs_strong, cohen_kappa, parse_verdict
 
 
 def test_parse_verdict_plain_and_fenced_json() -> None:
@@ -40,3 +40,12 @@ def test_verdict_maps_by_which_letter_was_cheap(
     verdict: str, cheap_is: str, expected: str
 ) -> None:
     assert cheap_vs_strong(verdict, cheap_is) == expected
+
+
+def test_cohen_kappa() -> None:
+    assert cohen_kappa([("a", "a"), ("b", "b")]) == 1.0
+    # Agreeing exactly as often as chance would gives 0.
+    assert cohen_kappa([("a", "a"), ("a", "b"), ("b", "a"), ("b", "b")]) == 0.0
+    # 3 of 4 agree; chance agreement is 0.5, so (0.75 - 0.5) / 0.5.
+    assert cohen_kappa([("a", "a"), ("a", "a"), ("b", "b"), ("b", "a")]) == 0.5
+    assert cohen_kappa([("a", "a"), ("a", "a")]) == 1.0  # all one class

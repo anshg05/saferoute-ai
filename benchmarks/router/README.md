@@ -31,7 +31,8 @@ See `docs/decisions.md` (2026-12-09, router labels). In short:
 
 ```
 uv run --project api python benchmarks/router/build_prompts.py   # only to rebuild prompts.jsonl
-uv run --project api python benchmarks/router/label.py --limit 20  # labels 20 MORE prompts
-uv run --project api python benchmarks/router/label.py             # labels all remaining prompts
-uv run --project api python benchmarks/router/label.py --cost      # split + cost from request_logs
+uv run --project api python benchmarks/router/label.py --limit 20 --max-usd 4.50  # labels 20 MORE; stops at $4.50 spent
+uv run --project api python benchmarks/router/label.py --max-usd 4.50             # labels all remaining prompts
+uv run --project api python benchmarks/router/label.py --rejudge 50              # same judge, A/B swapped, on 50 random labels
+uv run --project api python benchmarks/router/label.py --report            # split, rules agreement, consistency, spend
 ```
