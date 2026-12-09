@@ -4,17 +4,19 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
+from saferoute.auth import ApiKey, AuthError, require_api_key
 from saferoute.cache.exact import ExactCache, cache_key, get_cache
 from saferoute.cache.semantic import SemanticCache, get_semantic_cache
 from saferoute.config import Settings, get_settings
-from saferoute.db.pool import get_pool
+from saferoute.db.pool import close_pools, get_pool
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.fault import FaultyProvider
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
+from saferoute.ratelimit import RateLimiter, get_rate_limiter
 from saferoute.routing.fallback import ChainFailed, run_chain
 from saferoute.routing.router import UnknownAlias, route
 from saferoute.telemetry.request_log import RequestLog, RequestRecord, get_request_log
@@ -50,9 +52,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Load the embedding model before serving.
     await get_semantic_cache(settings).warm_up()
     yield
+    await close_pools()
 
 
 app = FastAPI(title="SafeRoute AI", lifespan=lifespan)
+
+
+@app.exception_handler(AuthError)
+async def auth_error(request: Request, error: AuthError) -> JSONResponse:
+    """401/503 in OpenAI's error format, so OpenAI SDKs raise their usual errors."""
+    headers = {"www-authenticate": "Bearer"} if error.status_code == 401 else {}
+    return JSONResponse(error.body(), status_code=error.status_code, headers=headers)
 
 
 class ChatCompletionRequest(BaseModel):
@@ -83,16 +93,36 @@ async def chat_completions(
     cache: Annotated[ExactCache, Depends(get_cache)],
     semantic: Annotated[SemanticCache, Depends(get_semantic_cache)],
     request_log: Annotated[RequestLog, Depends(get_request_log)],
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
+    # Every /v1 endpoint must take this: no valid key, no request (401/503 before here).
+    api_key: Annotated[ApiKey, Depends(require_api_key)],
     background: BackgroundTasks,
     response: Response,
     # Clients send "x-saferoute-cache: no" to skip the cache for one request.
     x_saferoute_cache: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any] | Response:
     record = RequestRecord(request.model, request.stream, settings.usd_inr_rate)
+    record.api_key_id = api_key.id
     # Runs after the response is sent (for a stream: after its last chunk), so the
     # database write never slows the answer down.
     background.add_task(request_log.write, record)
     headers = {"x-saferoute-request-id": str(record.request_id)}
+    limit = await limiter.check(
+        api_key.id, api_key.rate_limit_rpm or settings.rate_limit_rpm
+    )
+    headers.update(limit.headers())
+    if not limit.allowed:
+        record.failed(429, None, "rate_limited")
+        message = (
+            f"Rate limit of {limit.limit} requests per minute reached for this key."
+        )
+        error = {
+            "message": message,
+            "type": "rate_limit_error",
+            "param": None,
+            "code": "rate_limit_exceeded",
+        }
+        return JSONResponse({"error": error}, status_code=429, headers=headers)
     try:
         chosen = route(
             request.model,
@@ -115,7 +145,8 @@ async def chat_completions(
     key = None
     if use_cache and cache.enabled:
         # Key on the model after routing: what will actually answer, not the alias.
-        key = cache_key(chosen.model, request.messages, extra)
+        # The API key is part of it: one app never gets another app's answers.
+        key = cache_key(chosen.model, request.messages, extra, tenant=api_key.id)
         cached = await cache.get(key)
         if cached is not None:
             record.cache_hit("hit", cached)
@@ -125,7 +156,7 @@ async def chat_completions(
     semantic_query = None
     if use_cache:
         semantic_query, hit = await semantic.lookup(
-            chosen.model, request.messages, extra
+            chosen.model, request.messages, extra, tenant=api_key.id
         )
         if hit is not None:
             record.cache_hit("semantic_hit", hit.response)

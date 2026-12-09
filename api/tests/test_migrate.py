@@ -5,13 +5,10 @@ databases). Each one makes a throwaway database and drops it afterwards.
 """
 
 import asyncio
-import os
-import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
@@ -81,18 +78,16 @@ def test_badly_named_file_is_refused(tmp_path: Path) -> None:
 
 
 def test_real_migrations_are_numbered_and_named() -> None:
-    assert [p.stem for p in migration_files()][:2] == [
+    assert [p.stem for p in migration_files()][:3] == [
         "001_semantic_cache",
         "002_request_logs",
+        "003_api_keys",
     ]
 
 
 # --- real Postgres -------------------------------------------------------------
 
-ADMIN_URL = os.environ.get("TEST_DATABASE_URL")
-needs_postgres = pytest.mark.skipif(
-    not ADMIN_URL, reason="set TEST_DATABASE_URL to run against real Postgres"
-)
+# The database_url fixture (conftest.py) skips these without TEST_DATABASE_URL.
 
 # The semantic_cache table as the app created it before migrations existed
 # (no question column yet), so 001 must upgrade it without losing rows.
@@ -109,27 +104,6 @@ CREATE TABLE semantic_cache (
 INSERT INTO semantic_cache (model, context_hash, embedding, response)
 VALUES ('groq/m', 'ctx', array_fill(0.1, ARRAY[384])::vector, '{"id": "old"}');
 """
-
-
-@pytest.fixture
-def database_url() -> Iterator[str]:
-    """A brand-new empty database, dropped after the test."""
-    assert ADMIN_URL
-    name = f"saferoute_test_{uuid.uuid4().hex[:8]}"
-
-    async def admin(sql: str) -> None:
-        conn = await asyncpg.connect(ADMIN_URL)
-        try:
-            await conn.execute(sql)
-        finally:
-            await conn.close()
-
-    asyncio.run(admin(f'CREATE DATABASE "{name}"'))
-    parts = urlsplit(ADMIN_URL)
-    try:
-        yield urlunsplit(parts._replace(path=f"/{name}"))
-    finally:
-        asyncio.run(admin(f'DROP DATABASE "{name}" WITH (FORCE)'))
 
 
 async def run_migrations(url: str, before: str = "") -> dict[str, Any]:
@@ -164,23 +138,22 @@ async def run_migrations(url: str, before: str = "") -> dict[str, Any]:
         await conn.close()
 
 
-@needs_postgres
 def test_real_fresh_database(database_url: str) -> None:
     result = asyncio.run(run_migrations(database_url))
 
-    assert result["first"] == ["001_semantic_cache", "002_request_logs"]
+    assert result["first"] == [p.stem for p in migration_files()]
     assert result["second"] == []
-    assert {"semantic_cache", "request_logs", "schema_migrations"} <= result["tables"]
+    expected = {"semantic_cache", "request_logs", "api_keys", "schema_migrations"}
+    assert expected <= result["tables"]
     assert "question" in result["columns"]
 
 
-@needs_postgres
 def test_real_existing_database_keeps_its_semantic_cache_rows(
     database_url: str,
 ) -> None:
     result = asyncio.run(run_migrations(database_url, before=OLD_SEMANTIC_CACHE))
 
-    assert result["first"] == ["001_semantic_cache", "002_request_logs"]
+    assert result["first"] == [p.stem for p in migration_files()]
     assert "question" in result["columns"]  # added by 001's ALTER TABLE
     assert len(result["rows"]) == 1  # the old row survived
     assert result["rows"][0]["question"] == ""  # and never matches the guard

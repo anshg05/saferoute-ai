@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from saferoute.auth import ApiKey, require_api_key
 from saferoute.cache.exact import ExactCache, get_cache
 from saferoute.cache.semantic import (
     SemanticCache,
@@ -226,6 +227,7 @@ def test_threshold_is_inclusive_and_below_is_a_miss(
             "groq/m",
             [{"role": "user", "content": "What is the capital of France?"}],
             {},
+            tenant=1,
         )
         assert query is not None
         await semantic.store_answer(query, answer("Paris"))
@@ -233,11 +235,13 @@ def test_threshold_is_inclusive_and_below_is_a_miss(
             "groq/m",
             [{"role": "user", "content": "Tell me France's capital city."}],
             {},
+            tenant=1,
         )
         _, below = await semantic.lookup(
             "groq/m",
             [{"role": "user", "content": "What is the capital of Germany?"}],
             {},
+            tenant=1,
         )
         return at, below
 
@@ -264,6 +268,18 @@ def test_reworded_question_is_a_semantic_hit(
     assert second.json() == first.json() == answer("answer 1")
     assert second.headers["x-saferoute-model"] == "groq/m"
     assert provider.calls == 1
+
+
+def test_two_api_keys_never_share_semantic_answers(
+    client: TestClient, provider: CountingProvider
+) -> None:
+    ask(client, "What is the capital of France?")  # key 1 stores an answer
+    app.dependency_overrides[require_api_key] = lambda: ApiKey(2, "other app", None)
+
+    other = ask(client, "Which city is the capital of France?")
+
+    assert other.headers["x-saferoute-cache"] == "miss"
+    assert provider.calls == 2
 
 
 def test_different_question_is_a_miss(

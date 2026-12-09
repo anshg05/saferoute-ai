@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from saferoute.auth import ApiKey, require_api_key
 from saferoute.cache.exact import ExactCache, _redis, cache_key, get_cache
 from saferoute.config import Settings, get_settings
 from saferoute.main import app, get_provider_lookup
@@ -110,33 +111,37 @@ MESSAGES = [{"role": "user", "content": "Hi"}]
 
 
 def test_key_is_stable_and_ignores_field_order() -> None:
-    a = cache_key("groq/m", MESSAGES, {"temperature": 0, "max_tokens": 5})
-    b = cache_key("groq/m", MESSAGES, {"max_tokens": 5, "temperature": 0})
+    a = cache_key("groq/m", MESSAGES, {"temperature": 0, "max_tokens": 5}, tenant=1)
+    b = cache_key("groq/m", MESSAGES, {"max_tokens": 5, "temperature": 0}, tenant=1)
 
     assert a == b
     assert (
-        a.startswith("saferoute:exact:v1:")
-        and len(a) == len("saferoute:exact:v1:") + 64
+        a.startswith("saferoute:exact:v2:")
+        and len(a) == len("saferoute:exact:v2:") + 64
     )
 
 
 def test_key_changes_with_anything_that_affects_output() -> None:
-    base = cache_key("groq/m", MESSAGES, {"temperature": 0})
+    base = cache_key("groq/m", MESSAGES, {"temperature": 0}, tenant=1)
 
-    assert cache_key("groq/other", MESSAGES, {"temperature": 0}) != base
+    assert cache_key("groq/other", MESSAGES, {"temperature": 0}, tenant=1) != base
     assert (
-        cache_key("groq/m", [{"role": "user", "content": "Hi!"}], {"temperature": 0})
+        cache_key(
+            "groq/m", [{"role": "user", "content": "Hi!"}], {"temperature": 0}, tenant=1
+        )
         != base
     )
-    assert cache_key("groq/m", MESSAGES, {"temperature": 1}) != base
-    assert cache_key("groq/m", MESSAGES, {"temperature": 0, "seed": 1}) != base
+    assert cache_key("groq/m", MESSAGES, {"temperature": 1}, tenant=1) != base
+    assert (
+        cache_key("groq/m", MESSAGES, {"temperature": 0, "seed": 1}, tenant=1) != base
+    )
 
 
 def test_key_ignores_fields_that_do_not_affect_output() -> None:
-    base = cache_key("groq/m", MESSAGES, {})
+    base = cache_key("groq/m", MESSAGES, {}, tenant=1)
     ignored = {"stream": False, "stream_options": {"include_usage": True}, "user": "u1"}
 
-    assert cache_key("groq/m", MESSAGES, ignored) == base
+    assert cache_key("groq/m", MESSAGES, ignored, tenant=1) == base
 
 
 # --- endpoint -------------------------------------------------------------------
@@ -155,6 +160,20 @@ def test_same_request_is_a_hit(
     assert list(redis.ttls.values()) == [60]
     # Route headers are still there on a hit.
     assert second.headers["x-saferoute-model"] == "groq/m"
+
+
+def test_two_api_keys_never_share_cache_entries(
+    client: TestClient, provider: CountingProvider, redis: FakeRedis
+) -> None:
+    assert ask(client).headers["x-saferoute-cache"] == "miss"  # key 1 stores
+    app.dependency_overrides[require_api_key] = lambda: ApiKey(2, "other app", None)
+
+    assert ask(client).headers["x-saferoute-cache"] == "miss"  # same request, key 2
+    assert ask(client).headers["x-saferoute-cache"] == "hit"  # key 2's own entry
+    assert provider.calls == 2
+    assert len(redis.store) == 2
+    key = cache_key("groq/m", MESSAGES, {}, tenant=1)
+    assert key != cache_key("groq/m", MESSAGES, {}, tenant=2)
 
 
 @pytest.mark.parametrize(

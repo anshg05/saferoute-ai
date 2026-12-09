@@ -156,7 +156,12 @@ class SemanticCache:
         self.ttl_seconds = ttl_seconds
 
     async def lookup(
-        self, model: str, messages: list[dict[str, Any]], extra: dict[str, Any]
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        extra: dict[str, Any],
+        *,
+        tenant: int,
     ) -> tuple[SemanticQuery | None, SemanticHit | None]:
         """Returns (query to store later or None if not cacheable, hit or None)."""
         turn = single_turn(messages)
@@ -169,8 +174,11 @@ class SemanticCache:
         except Exception as error:  # noqa: BLE001
             logger.warning("embedding failed, skipping semantic cache: %r", error)
             return None, None
-        # Everything except the user's wording must match exactly.
-        context = fingerprint({"system": system, "fields": output_fields(extra)})
+        # Everything except the user's wording must match exactly, including the
+        # API key (tenant): one app never gets another app's answers.
+        context = fingerprint(
+            {"tenant": tenant, "system": system, "fields": output_fields(extra)}
+        )
         query = SemanticQuery(model, context, question, embedding)
         try:
             found = await self.store.find(model, context, embedding, self.ttl_seconds)

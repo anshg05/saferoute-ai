@@ -18,7 +18,7 @@ from saferoute.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-KEY_PREFIX = "saferoute:exact:v1:"  # bump v1 if the key recipe changes
+KEY_PREFIX = "saferoute:exact:v2:"  # bump the version if the key recipe changes
 # Fields that never change the answer, so they must not split the cache.
 IGNORED_FIELDS = frozenset({"stream", "stream_options", "user"})
 # A cache that makes requests wait is worse than no cache.
@@ -38,12 +38,19 @@ def fingerprint(data: Any) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def cache_key(model: str, messages: list[dict[str, Any]], extra: dict[str, Any]) -> str:
-    """Hash of everything that affects the output.
+def cache_key(
+    model: str, messages: list[dict[str, Any]], extra: dict[str, Any], *, tenant: int
+) -> str:
+    """Hash of everything that affects the output, scoped to one API key (`tenant`).
 
     `model` is the resolved provider model (after routing), not the alias.
     """
-    data = {"model": model, "messages": messages, "fields": output_fields(extra)}
+    data = {
+        "tenant": tenant,
+        "model": model,
+        "messages": messages,
+        "fields": output_fields(extra),
+    }
     return KEY_PREFIX + fingerprint(data)
 
 
