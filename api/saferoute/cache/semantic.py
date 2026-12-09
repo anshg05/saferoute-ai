@@ -21,30 +21,12 @@ from fastembed import TextEmbedding
 from saferoute.cache.exact import fingerprint, output_fields
 from saferoute.cache.guard import reject_reason
 from saferoute.config import Settings, get_settings
+from saferoute.db.pool import get_pool
 
 logger = logging.getLogger(__name__)
 
+# The table (vector(384), the size of this model's output) is in db/migrations/001.
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
-EMBEDDING_DIM = 384  # output size of bge-small-en-v1.5
-# A cache that makes requests wait is worse than no cache.
-DB_TIMEOUT_SECONDS = 1.0
-
-# Created on startup if missing (no migration tool yet).
-SCHEMA = f"""
-CREATE EXTENSION IF NOT EXISTS vector;
-CREATE TABLE IF NOT EXISTS semantic_cache (
-    id bigserial PRIMARY KEY,
-    model text NOT NULL,
-    context_hash text NOT NULL,
-    embedding vector({EMBEDDING_DIM}) NOT NULL,
-    response jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS semantic_cache_lookup
-    ON semantic_cache (model, context_hash, created_at);
--- The guard compares questions. Rows from before this column have '' and never match.
-ALTER TABLE semantic_cache ADD COLUMN IF NOT EXISTS question text NOT NULL DEFAULT '';
-"""
 
 # shortcut: exact nearest-neighbour scan within one (model, context) group, no vector
 # index (HNSW), and expired rows are never deleted; add both when the table grows large.
@@ -102,30 +84,13 @@ class Embedder:
 
 
 class PgStore:
-    """Postgres + pgvector storage. Creates the schema on first connect."""
+    """Postgres + pgvector storage (table from migration 001, shared pool)."""
 
     def __init__(self, url: str) -> None:
         self.url = url
-        self._pool: asyncpg.Pool | None = None
-        self._lock = asyncio.Lock()
 
     async def _get_pool(self) -> asyncpg.Pool:
-        if self._pool is None:
-            async with self._lock:
-                if self._pool is None:
-                    conn = await asyncpg.connect(self.url, timeout=DB_TIMEOUT_SECONDS)
-                    try:
-                        await conn.execute(SCHEMA)
-                    finally:
-                        await conn.close()
-                    self._pool = await asyncpg.create_pool(
-                        self.url,
-                        min_size=1,
-                        max_size=5,
-                        timeout=DB_TIMEOUT_SECONDS,
-                        command_timeout=DB_TIMEOUT_SECONDS,
-                    )
-        return self._pool
+        return await get_pool(self.url)
 
     async def setup(self) -> None:
         await self._get_pool()
