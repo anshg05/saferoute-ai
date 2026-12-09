@@ -35,4 +35,7 @@ uv run --project api python benchmarks/router/label.py --limit 20 --max-usd 4.50
 uv run --project api python benchmarks/router/label.py --max-usd 4.50             # labels all remaining prompts
 uv run --project api python benchmarks/router/label.py --rejudge 50              # same judge, A/B swapped, on 50 random labels
 uv run --project api python benchmarks/router/label.py --report            # split, rules agreement, consistency, spend
+uv run --project api python benchmarks/router/train.py   # CV + test comparison; writes api/saferoute/routing/router_weights.json
 ```
+
+The labelling run was stopped by choice at 273 of 500 prompts (dolly 194, gsm8k 42, mbpp 37); that is the training set. No re-judge consistency check was run.

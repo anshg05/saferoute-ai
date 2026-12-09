@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.165.2",
     "fastembed>=0.9.1",
     "httpx>=0.29.0",
+    "numpy>=2.5.5",
     "openai>=3.65.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
@@ -20,6 +21,7 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+    "scikit-learn>=1.9.1",
 ]
 
 [tool.pytest.ini_options]

@@ -364,3 +364,22 @@
   - **Judging each pair in both orders:** cancels position bias, but doubles the judge cost, the biggest part. Revisit if the stored order shows a bias.
   - **The strong model as judge:** it would favour its own answers.
   - **Scoring against reference answers:** works for GSM8K and MBPP, but not for most Dolly prompts.
+
+## 2026-12-09 — Trained router: logistic regression on prompt embeddings (Phase 1)
+- **Decision:**
+  - **Model:** logistic regression on bge-small embeddings of what the user wrote (`benchmarks/router/train.py`). p(hard) ≥ threshold goes to the strong chain.
+  - **Settings:** `ROUTER=rules|classifier`, default `classifier`. The `x-saferoute-route` header shows e.g. `strong:classifier:0.37` (tier, then router and p(hard)).
+  - **Data:** the 273 labels (the labelling run was stopped by choice at 273 of 500).
+  - **Split:** stratified 80/20 (seed 20261209). C (0.1 from 0.1/1/10/100, by CV ROC AUC) and the threshold (0.359, best CV balanced accuracy) were picked with 5-fold stratified CV on the 80% only. The 20% test set was scored once.
+  - **Runtime:** scikit-learn is a dev dependency only. Weights, bias and threshold ship as JSON (`api/saferoute/routing/router_weights.json`), and the gateway computes one numpy dot product. numpy is now a direct dependency; it was already installed through fastembed.
+  - **Fail open:** if embedding fails, the request uses the rules router.
+- **Reason for the default:** the winner rule was fixed before the test run: higher balanced accuracy (the mean of hard recall and easy recall, so missed hard prompts and wasted strong calls count equally).
+  - **Test (55 prompts):** classifier 69.3% vs rules 47.1%.
+  - **Why the rules lose:** they caught 0 of 20 hard test prompts (0 of 99 across all labels). They flag code and math, but the judge found the cheap model fine on 95% of GSM8K and MBPP prompts. The hard ones are mostly open-ended Dolly prompts.
+- **Known weakness:** the classifier mostly learned the task type. It sends 95% of test Dolly prompts and 0% of test math/code prompts to the strong model, 65.5% of all traffic, at the same accuracy as "always cheap" (63.6%). It buys quality (90% hard recall) with cost, and does little to separate hard from easy *within* Dolly. Its probabilities are compressed around the threshold (C=0.1), so they rank prompts but are not calibrated.
+- **Why JSON, not pickle:** a pickle can run code when loaded and ties the file to one scikit-learn version. Weights as plain numbers are safe to read and work with numpy alone.
+- **Alternative rejected:**
+  - **Keeping rules as default:** worse than always sending to the cheap model on this data.
+  - **Gradient boosting / an MLP:** more knobs to tune on 218 training prompts.
+  - **Retraining on all 273 after the test:** the shipped weights would no longer be the ones the test numbers describe.
+  - **Fine-tuning the embedding model:** far beyond what 273 labels support.

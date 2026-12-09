@@ -3,15 +3,22 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import httpx
+import numpy as np
 import openai
 import pytest
 from fastapi.testclient import TestClient
 
+from saferoute.cache.semantic import Embedder
 from saferoute.config import Settings, get_settings
 from saferoute.main import app, get_provider_lookup
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.openai_compat import OpenAICompatProvider
 from saferoute.providers.registry import ProviderNotAvailable
+from saferoute.routing.classifier import (
+    Classifier,
+    ClassifierRouter,
+    get_classifier_router,
+)
 
 GROQ_RESPONSE: dict[str, Any] = {
     "id": "chatcmpl-123",
@@ -65,7 +72,10 @@ class FakeProvider(Provider):
 def client() -> Iterator[TestClient]:
     # Never read the developer's real .env in tests.
     app.dependency_overrides[get_settings] = lambda: Settings(
-        _env_file=None, cheap_chain="groq/cheap", strong_chain="anthropic/strong"
+        _env_file=None,
+        cheap_chain="groq/cheap",
+        strong_chain="anthropic/strong",
+        router="rules",  # classifier tests swap in a fake embedder themselves
     )
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -402,6 +412,57 @@ def test_streaming_response_has_route_headers(client: TestClient) -> None:
     assert response.headers["x-saferoute-route"] == "strong:reasoning_keywords"
     assert events(response.text) == [chunk("Hi"), "[DONE]"]
     assert asked == ["anthropic"]
+
+
+class FakeEmbedder(Embedder):
+    def __init__(self, vector: list[float] | Exception) -> None:
+        self.vector = vector
+
+    async def embed(self, text: str) -> list[float]:
+        if isinstance(self.vector, Exception):
+            raise self.vector
+        return self.vector
+
+
+def use_classifier(vector: list[float] | Exception) -> None:
+    # p(hard) = sigmoid(2*x0); threshold 0.5.
+    model = Classifier(np.array([2.0, 0.0]), 0.0, 0.5)
+    router = ClassifierRouter(model, FakeEmbedder(vector))
+    app.dependency_overrides[get_classifier_router] = lambda: router
+
+
+def test_classifier_router_picks_the_chain_and_labels_it(client: TestClient) -> None:
+    use_providers(lambda name: FakeProvider(GROQ_RESPONSE))
+    use_classifier([1.0, 0.0])  # sigmoid(2) = 0.88
+    body = {"model": "saferoute-auto", "messages": [{"role": "user", "content": "Hi"}]}
+
+    response = client.post("/v1/chat/completions", json=body)
+
+    assert response.headers["x-saferoute-model"] == "anthropic/strong"
+    assert response.headers["x-saferoute-route"] == "strong:classifier:0.88"
+
+
+def test_classifier_router_falls_back_to_rules_when_embedding_fails(
+    client: TestClient,
+) -> None:
+    use_providers(lambda name: FakeProvider(GROQ_RESPONSE))
+    use_classifier(RuntimeError("model not downloaded"))
+    body = {"model": "saferoute-auto", "messages": [{"role": "user", "content": "Hi"}]}
+
+    response = client.post("/v1/chat/completions", json=body)
+
+    assert response.status_code == 200
+    assert response.headers["x-saferoute-route"] == "cheap:simple"
+
+
+def test_classifier_router_leaves_aliases_alone(client: TestClient) -> None:
+    use_providers(lambda name: FakeProvider(GROQ_RESPONSE))
+    use_classifier([1.0, 0.0])
+    body = {"model": "saferoute-fast", "messages": [{"role": "user", "content": "Hi"}]}
+
+    response = client.post("/v1/chat/completions", json=body)
+
+    assert response.headers["x-saferoute-route"] == "cheap:alias"
 
 
 def test_direct_model_and_provider_error_have_route_headers(client: TestClient) -> None:

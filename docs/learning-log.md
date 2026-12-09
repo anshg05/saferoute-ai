@@ -74,3 +74,8 @@
 - A training label should measure the thing the router decides: "does the cheap model actually fall short here?" So we compare real answers from both models instead of guessing from keywords.
 - LLM judges prefer whichever answer comes first (position bias). Showing the answers in random order, and not saying which model wrote which, keeps that bias out of the labels.
 - Reasoning models spend part of max_tokens thinking: a cap that looks generous can still cut answers off, so check finish_reason before trusting the results.
+
+## 2026-12-09 — Phase 1: trained router
+- Pick every setting (C, threshold) with cross-validation on the training part only, and score the test set once at the end; otherwise the test number measures how well we tuned to the test, not how well the router generalises.
+- Accuracy alone can mislead: "always cheap" scored 63.6%, the same as the classifier. Hard recall (quality) and share sent to strong (cost) show the real trade-off.
+- A model can be shipped as plain numbers: logistic regression is just weights + bias, so the gateway needs a dot product, not the training library (and no pickle, which can run code when loaded).
