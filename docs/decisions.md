@@ -285,3 +285,53 @@
 - **Decision:** `logging.basicConfig` at WARNING with the format `LEVEL module: message`, and the `saferoute` logger at INFO.
 - **Reason:** before this, our warnings were printed by Python's last-resort handler with no level or module, and INFO lines (such as "applied migrations") were not shown at all. Libraries stay at WARNING so httpx doesn't print a line per provider call.
 - **Alternative rejected:** a custom uvicorn log config file (more setup for the same result at this stage).
+
+## 2026-12-09 — App API keys: random keys, only SHA-256 hashes stored (Phase 1)
+- **Decision:**
+  - **Key format:** `"sr_" + secrets.token_urlsafe(32)` (256 random bits).
+  - **Storage:** `api_keys` (migration 003) stores the hex SHA-256 of the key, plus `key_prefix` (the first 10 characters) to tell keys apart in lists. The full key is printed once by `scripts/manage_keys.py create` and never stored.
+  - **Header:** every `/v1` request needs `Authorization: Bearer <key>` (what the OpenAI SDK sends from `api_key=`).
+  - **Refusals:** a missing, wrong or revoked key gets a 401 in OpenAI's error format (`code`: `missing_api_key` / `invalid_api_key`, with `WWW-Authenticate: Bearer`). `/health` stays open.
+- **Reason:**
+  - **Hash only:** a leaked database, backup or log row can't be used as a key.
+  - **SHA-256:** passwords need slow hashes (bcrypt, argon2) because people choose guessable ones. A 256-bit random key can't be guessed, so a fast hash is just as safe. It also allows a single indexed lookup per request (a slow hash would add about 100 ms to every call, or need a scan).
+  - **Prefix:** 10 characters are enough to tell keys apart in a list, and far too few to help guess one.
+- **Alternative rejected:** bcrypt or argon2 (slow on every request, protects nothing extra for random keys); storing the key encrypted (the server would hold something that can be turned back into a working key); JWTs (they can't be revoked without a lookup anyway).
+
+## 2026-12-09 — Auth fails closed; valid keys remembered for 60s (Phase 1)
+- **Decision:** if a key cannot be checked (Postgres down, or no `DATABASE_URL` configured), the request gets a 503 (`auth_unavailable`), never a pass. Each server remembers valid keys in memory for 60 seconds (`auth.CACHE_TTL_SECONDS`). Unknown and revoked keys are not remembered, so they are checked in Postgres every time.
+- **Reason:** failing open on auth would let anyone in, including revoked keys, whenever the database blips. The 60-second memory takes one database query off almost every request, and lets keys already seen keep working through a database blip shorter than 60s.
+- **Trade-off:** a revoked key keeps working for up to 60 seconds on a server that saw it recently. `manage_keys.py revoke` says so. Not caching misses keeps new keys working at once, but it means every wrong key costs one indexed query.
+- **Unlogged:** requests refused at auth (401/503) get no `request_logs` row, because they carry no key to attribute them to.
+- **Alternative rejected:** no memory cache (a database query on every request, and every database blip becomes an outage for everyone); a longer TTL (slower revocation); caching misses too (a brand-new key would be refused until the TTL passed).
+
+## 2026-12-09 — Per-key rate limit: fixed one-minute window in Redis, fails open (Phase 1)
+- **Decision:**
+  - **Limit:** each key gets `rate_limit_rpm` requests per minute (its own column, or `RATE_LIMIT_RPM` from config, default 60).
+  - **Counting:** one Redis counter per key per minute, `saferoute:rl:v1:<key id>:<minute number>`. `INCR` on every request, `EXPIRE 120` on the first.
+  - **Over the limit:** a 429 in OpenAI's format (`rate_limit_exceeded`), with `Retry-After` set to the seconds until the next minute.
+  - **Headers:** every response carries `x-ratelimit-limit` and `x-ratelimit-remaining`.
+  - **Logging:** a refused request is logged with `error_type` `rate_limited`.
+  - **Redis down or not configured:** the request is allowed. Redis down also logs a warning.
+- **Reason:**
+  - **Fixed window:** one Redis round trip per request, easy to reason about, and an exact Retry-After.
+  - **Minute in the name:** a counter left without a TTL by a crash is never read again.
+  - **Fails open:** the limit protects cost and capacity, not access, so a Redis outage shouldn't refuse paying apps.
+- **Trade-off:** a client can send its full limit at the end of one minute and again at the start of the next, so up to 2× the limit within a couple of seconds.
+- **Alternative rejected:** sliding-window log (exact, but a sorted set with one entry per request, so more memory and more calls); sliding-window counter (smoother, but two keys and a weighted estimate); token bucket (smooth with planned bursts, but needs an atomic Lua script). Worth revisiting if boundary bursts become a real problem.
+
+## 2026-12-09 — Caches are scoped per API key (Phase 1)
+- **Decision:** the exact-cache key (now `saferoute:exact:v2:`) and the semantic cache's context hash both include the API key id. Every `request_logs` row stores `api_key_id`.
+- **Reason:** tenant isolation. Two apps asking the same question may have different users and data, and one app must never receive an answer generated for another. Old v1 cache entries simply expire.
+- **Trade-off:** apps don't share cache hits with each other, so the hit rate is lower than a shared cache.
+- **Alternative rejected:** one shared cache (cheaper, but leaks answers across apps); an opt-in shared cache per key (possible later, if apps ask for it).
+
+## 2026-12-09 — Keys managed by a script, no admin HTTP endpoint (Phase 1)
+- **Decision:** `scripts/manage_keys.py` creates (printed once), lists (prefix, name, limit, status; never the key) and revokes keys, talking to Postgres directly. There is no admin HTTP endpoint.
+- **Reason:** an admin endpoint would need its own, stronger authentication, and it would be reachable by anyone who can reach the gateway, so a single bug there would hand out keys. The script needs database access, which only operators have. The dashboard (later phase) can add a protected admin API when there is a real need.
+- **Alternative rejected:** a `/admin/keys` endpoint protected by a master key in `.env` (one more secret, and a remote way to mint keys).
+
+## 2026-12-09 — Scripts send SAFEROUTE_API_KEY through one helper (Phase 1)
+- **Decision:** `scripts/gateway.py` builds the OpenAI client for every `try_*.py` script from `SAFEROUTE_API_KEY` in `.env` (read through `Settings`; the server itself never uses this value). If the key is missing, the script exits with the exact command to create one.
+- **Reason:** six scripts had six copies of the same client setup. One place now holds the key handling and the 127.0.0.1 / timeout choices.
+- **Alternative rejected:** each script reading the variable itself (six places to get wrong).

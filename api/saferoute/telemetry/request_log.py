@@ -25,9 +25,9 @@ INSERT INTO request_logs (
     request_id, requested_model, route, final_model, provider, fallback_path,
     cache_status, streamed, status_code, error_type, prompt_tokens,
     completion_tokens, reasoning_tokens, cost_usd, cost_inr, usd_inr_rate,
-    cost_saved_usd, latency_ms, ttft_ms
+    cost_saved_usd, latency_ms, ttft_ms, api_key_id
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-          $17, $18, $19)
+          $17, $18, $19, $20)
 """
 
 
@@ -53,6 +53,7 @@ class RequestRecord:
     cost_saved_usd: float | None = None
     latency_ms: int | None = None
     ttft_ms: int | None = None
+    api_key_id: int | None = None  # the app key that made the request
 
     def elapsed_ms(self) -> int:
         return round((time.monotonic() - self.started) * 1000)
@@ -109,6 +110,7 @@ class RequestRecord:
             self.cost_saved_usd,
             self.latency_ms if self.latency_ms is not None else self.elapsed_ms(),
             self.ttft_ms,
+            self.api_key_id,
         )
 
 

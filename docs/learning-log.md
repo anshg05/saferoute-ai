@@ -64,3 +64,8 @@
 - A migration is a numbered SQL file applied once and recorded in a table, so every database (fresh or old) ends up with the same schema; `IF NOT EXISTS` makes the first one safe on a database that already had the table.
 - Token cost = prompt tokens × input price + completion tokens × output price (per 1M). Reasoning tokens are usually already inside completion tokens, so adding them again would double-count; an unknown price must be NULL, not 0, or totals lie.
 - Logging in a background task after the response keeps the database off the request's path; failing open means a logging problem never breaks an answer.
+
+## 2026-12-09 — Phase 1: app API keys and rate limits
+- Store only a hash of each key: a leaked database can't be used to call the gateway. Random 256-bit keys can't be guessed, so a fast hash (SHA-256) is enough; slow hashes exist for guessable passwords.
+- Decide per check which way to fail: auth fails closed (can't check, so refuse), while the rate limit fails open (can't count, so allow), because a wrong "yes" on auth is a security hole and a wrong "no" on rate limiting is an outage.
+- Fixed-window rate limiting is one counter per key per minute: simple and cheap, at the cost of allowing up to 2x the limit right around the minute boundary.

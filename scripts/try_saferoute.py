@@ -8,12 +8,10 @@ and edit MODELS below.
 """
 
 import sys
-from pathlib import Path
 
-from openai import APIConnectionError, APIStatusError, OpenAI
+from gateway import gateway_client  # also puts api/ on the import path
+from openai import APIConnectionError, APIStatusError
 
-# The api/ package is not installed, so put it on the import path to reuse its config.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 from saferoute.config import get_settings
 
 MODELS = {
@@ -23,15 +21,8 @@ MODELS = {
     "anthropic": "anthropic/claude-haiku-5-5",
 }
 
-# SafeRoute holds the real provider keys; apps don't need one yet (per-app keys come later).
-# Above SafeRoute's own 30s provider timeout; no retries, so a failure shows at once.
-client = OpenAI(
-    # 127.0.0.1, not localhost: on Windows localhost tries IPv6 first (~2.6s lost per request).
-    base_url="http://127.0.0.1:8000/v1",
-    api_key="not-needed-yet",
-    timeout=60,
-    max_retries=0,
-)
+# SafeRoute holds the real provider keys; the app only needs its SafeRoute key.
+client = gateway_client()  # sends SAFEROUTE_API_KEY from .env
 settings = get_settings()
 # Windows consoles default to cp1252, which crashes on characters models often use.
 sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]

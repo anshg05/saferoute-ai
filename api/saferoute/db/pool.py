@@ -41,3 +41,10 @@ async def get_pool(url: str) -> asyncpg.Pool:
                 command_timeout=DB_TIMEOUT_SECONDS,
             )
     return _pools[url]
+
+
+async def close_pools() -> None:
+    """Close every pool (server shutdown, tests). The next get_pool opens a new one."""
+    while _pools:
+        _, pool = _pools.popitem()
+        await pool.close()

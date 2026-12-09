@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     strong_chain: str = "groq/openai/gpt-oss-120b,anthropic/claude-sonnet-5-5"
     # Max seconds for a whole chain (all attempts, retries and waits together).
     fallback_budget_seconds: float = Field(default=45, gt=0)
+    # Requests per minute per API key, unless the key has its own limit (needs Redis).
+    rate_limit_rpm: int = Field(default=60, gt=0)
+    # Used by scripts/try_*.py only: the key they send to the gateway (the server
+    # never reads it). Create one with scripts/manage_keys.py.
+    saferoute_api_key: str | None = None
     # Rupees per US dollar for cost_inr in the request log (each row stores the rate
     # it used). Default: RBI reference rate of 2026-12-08. Update both together.
     usd_inr_rate: float | None = 92.554

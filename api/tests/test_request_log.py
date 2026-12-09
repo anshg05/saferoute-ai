@@ -155,6 +155,7 @@ def test_success_writes_one_row_with_tokens_and_cost(log: CapturingLog) -> None:
     values = row.values()
     assert values[4] == "groq"  # provider column
     assert isinstance(values[17], int) and values[17] >= 0  # latency_ms
+    assert row.api_key_id == values[19] == 1  # the test key from conftest.py
 
 
 def test_row_never_contains_prompt_or_answer_text(log: CapturingLog) -> None:

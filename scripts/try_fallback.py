@@ -8,7 +8,8 @@ Start the server with a provider faked as down, then run from the repo root:
 import sys
 import time
 
-from openai import APIConnectionError, APIStatusError, OpenAI
+from gateway import gateway_client
+from openai import APIConnectionError, APIStatusError
 
 PROMPTS = [
     "What is the capital of Japan?",
@@ -16,13 +17,7 @@ PROMPTS = [
     "How many legs does a spider have?",
 ]
 
-# 127.0.0.1, not localhost: on Windows localhost tries IPv6 first (~2.6s lost per request).
-client = OpenAI(
-    base_url="http://127.0.0.1:8000/v1",
-    api_key="not-needed-yet",
-    timeout=60,
-    max_retries=0,
-)
+client = gateway_client()  # sends SAFEROUTE_API_KEY from .env
 # Windows consoles default to cp1252, which crashes on characters models often use.
 sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
 
