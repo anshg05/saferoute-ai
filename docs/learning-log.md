@@ -54,3 +54,8 @@
 - If you design a rule while looking at a data set, that set can't tell you whether the rule works; a holdout set written beforehand (and committed first) can.
 - Fix the rule for picking a setting before seeing the results, and pick it on the dev set only, so the holdout stays a fair test.
 - Cheap text rules (same numbers, no negation/opposite mismatch, same word order) removed every wrong hit in our sets, but at a real cost in recall: safety and hit rate pull in opposite directions.
+
+## 2026-12-09 — Phase 1: fallback chain
+- Fallback means trying the next model when one fails. Only errors that are about the provider (rate limit, outage, timeout, bad key there) should trigger it; a bad request (400/422) would fail everywhere.
+- Exponential backoff with jitter: wait a bit longer before each retry, plus a random amount, so many clients don't all hammer a recovering provider at the same instant.
+- A total time budget turns "maybe 90 seconds of retries" into a known upper bound; fault injection (config only) lets us test the whole path against real providers.
