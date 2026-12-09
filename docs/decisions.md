@@ -335,3 +335,32 @@
 - **Decision:** `scripts/gateway.py` builds the OpenAI client for every `try_*.py` script from `SAFEROUTE_API_KEY` in `.env` (read through `Settings`; the server itself never uses this value). If the key is missing, the script exits with the exact command to create one.
 - **Reason:** six scripts had six copies of the same client setup. One place now holds the key handling and the 127.0.0.1 / timeout choices.
 - **Alternative rejected:** each script reading the variable itself (six places to get wrong).
+
+## 2026-12-09 — Router dataset: 500 prompts from Dolly, GSM8K and MBPP (Phase 1)
+- **Decision:** `benchmarks/router/prompts.jsonl`, built by `build_prompts.py` (standard library only, seed 20261209):
+  - **Mix:** 350 from databricks-dolly-15k (CC BY-SA 3.0, pinned revision), 75 from GSM8K test (MIT), 75 from MBPP test (CC BY 4.0).
+  - **Order:** shuffled, so any first N is a fair sample.
+  - **Length:** Dolly prompts over 4000 characters are skipped, not cut.
+  - **MBPP prompts:** include the three test asserts, which fix the function name.
+- **Reason:** mostly everyday requests (what the gateway will mostly see), plus math and code, where cheap models more often fail. All three are permissively licensed. Dolly's share-alike means our files carry CC BY-SA 3.0 (see `benchmarks/router/README.md`).
+- **Alternative rejected:** the `datasets` library (a new dependency for three downloads); writing our own prompts (biased toward what we expect the router to see); LMSYS-Chat-1M (real chats, but a restrictive license).
+
+## 2026-12-09 — Router labels: compare real answers, judged blind (Phase 1)
+- **Decision:**
+  - **Answers:** each prompt goes through SafeRoute to `groq/openai/gpt-oss-20b` (cheap) and `groq/openai/gpt-oss-120b` (strong), with `x-saferoute-cache: no` and up to 8192 tokens per answer.
+  - **Judge:** `anthropic/claude-sonnet-5-5` sees the request and both answers as A and B, without knowing which model wrote which, and answers `A`, `B` or `equal` with a short reason.
+  - **Label:** `hard` = the strong answer clearly won (the cheap one was clearly worse); `equal` or a cheap win = `easy`.
+  - **Saved:** raw answers, finish reasons, verdict, reason, A/B order and request ids.
+  - **Resumable:** each prompt is appended to `labels.jsonl` when done; reruns skip done ids; a failed prompt is not saved and is retried next run.
+- **Reason:**
+  - **Real answers, not keywords:** "hard" means the cheap model actually fails at the task. Keywords only guess at that: a short math question can be easy, and a long chatty one hard.
+  - **Judge choice:** a third, stronger model from another family, so it isn't grading its own model's style.
+  - **Blind:** mapping the verdict back to cheap/strong after judging keeps model identity out of it.
+  - **Token cap:** in the pilot at 2048 tokens, 6 of 40 answers were cut off (gpt-oss spends tokens on hidden reasoning), which would have labelled the cap rather than the model.
+- **Position bias mitigation:** the cheap answer's letter is random per prompt, but seeded by the prompt id so reruns show the same order. The stored `cheap_was` lets us check for bias. In the 39-prompt pilot, cheap was shown as A 20 times, and the judge picked A 8 times and B 10 times.
+- **Temperature:** Sonnet 5.5 rejects `temperature` (400: only default sampling is accepted), so the judge runs at its default and verdicts are not exactly repeatable. Its default thinking counts toward `max_tokens`, so the judge gets 4000.
+- **Alternative rejected:**
+  - **Keyword or length rules:** they guess difficulty instead of measuring it.
+  - **Judging each pair in both orders:** cancels position bias, but doubles the judge cost, the biggest part. Revisit if the stored order shows a bias.
+  - **The strong model as judge:** it would favour its own answers.
+  - **Scoring against reference answers:** works for GSM8K and MBPP, but not for most Dolly prompts.

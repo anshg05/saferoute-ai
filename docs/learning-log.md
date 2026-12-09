@@ -69,3 +69,8 @@
 - Store only a hash of each key: a leaked database can't be used to call the gateway. Random 256-bit keys can't be guessed, so a fast hash (SHA-256) is enough; slow hashes exist for guessable passwords.
 - Decide per check which way to fail: auth fails closed (can't check, so refuse), while the rate limit fails open (can't count, so allow), because a wrong "yes" on auth is a security hole and a wrong "no" on rate limiting is an outage.
 - Fixed-window rate limiting is one counter per key per minute: simple and cheap, at the cost of allowing up to 2x the limit right around the minute boundary.
+
+## 2026-12-09 — Phase 1: router labels
+- A training label should measure the thing the router decides: "does the cheap model actually fall short here?" So we compare real answers from both models instead of guessing from keywords.
+- LLM judges prefer whichever answer comes first (position bias). Showing the answers in random order, and not saying which model wrote which, keeps that bias out of the labels.
+- Reasoning models spend part of max_tokens thinking: a cap that looks generous can still cut answers off, so check finish_reason before trusting the results.
