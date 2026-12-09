@@ -51,14 +51,14 @@ async def list_keys(conn: asyncpg.Connection, default_rpm: int) -> None:
         print("No keys yet. Create one with: manage_keys.py create --name <app>")
         return
     print(
-        f"{'id':>4}  {'prefix':12} {'name':20} {'limit/min':>10}  {'created':10}  status"
+        f"{'id':>4}  {'prefix':13} {'name':20} {'limit/min':>13}  {'created':10}  status"
     )
     for r in rows:
         limit = r["rate_limit_rpm"] or f"{default_rpm} (default)"
         status = f"revoked {r['revoked_at']:%Y-%m-%d}" if r["revoked_at"] else "active"
         print(
-            f"{r['id']:>4}  {r['key_prefix'] + '...':12} {r['name'][:20]:20} "
-            f"{limit!s:>10}  {r['created_at']:%Y-%m-%d}  {status}"
+            f"{r['id']:>4}  {r['key_prefix'] + '...':13} {r['name'][:20]:20} "
+            f"{limit!s:>13}  {r['created_at']:%Y-%m-%d}  {status}"
         )
 
 
