@@ -59,3 +59,8 @@
 - Fallback means trying the next model when one fails. Only errors that are about the provider (rate limit, outage, timeout, bad key there) should trigger it; a bad request (400/422) would fail everywhere.
 - Exponential backoff with jitter: wait a bit longer before each retry, plus a random amount, so many clients don't all hammer a recovering provider at the same instant.
 - A total time budget turns "maybe 90 seconds of retries" into a known upper bound; fault injection (config only) lets us test the whole path against real providers.
+
+## 2026-12-09 — Phase 1: request log and cost
+- A migration is a numbered SQL file applied once and recorded in a table, so every database (fresh or old) ends up with the same schema; `IF NOT EXISTS` makes the first one safe on a database that already had the table.
+- Token cost = prompt tokens × input price + completion tokens × output price (per 1M). Reasoning tokens are usually already inside completion tokens, so adding them again would double-count; an unknown price must be NULL, not 0, or totals lie.
+- Logging in a background task after the response keeps the database off the request's path; failing open means a logging problem never breaks an answer.

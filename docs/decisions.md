@@ -232,3 +232,56 @@
 - **Decision:** `FAULT_INJECT=groq` (comma-separated provider names) makes those providers fail with a 503 before any network call. It comes from config/environment only: no header or body field is read for it (there is a test for that). When it is on, the server logs a loud warning at startup.
 - **Reason:** fallback can be shown and tested end to end against real providers without waiting for a real outage. If a request could turn it on, anyone could make the gateway fail on demand.
 - **Alternative rejected:** a request header to inject faults (anyone could trigger it); mocking only in unit tests (that never proves the real server path works).
+
+## 2026-12-09 — Plain SQL migrations with our own tiny runner (Phase 1)
+- **Decision:** numbered files in `api/saferoute/db/migrations/` (`001_semantic_cache.sql`, `002_request_logs.sql`, ...). `db/migrate.py` applies the new ones in order on startup, inside one transaction holding a Postgres advisory lock, and records each one in `schema_migrations`. The semantic cache's table creation moved out of `cache/semantic.py` into 001.
+- **Existing databases:** 001 uses `IF NOT EXISTS` everywhere, so on a database that already had `semantic_cache` it changes nothing and just gets recorded. This was tested against real Postgres (a fresh database, and one with the old table and a row), and it ran on the dev database on 2026-12-09.
+- **Pool:** one shared connection pool per URL (`db/pool.py`), created only after migrations succeed. If Postgres is down at startup, the server still starts and the next database use tries again.
+- **Reason:** no new dependency, and the schema is plain SQL anyone can read. The lock makes two servers starting at once take turns instead of racing. One transaction means a broken file leaves no half-applied schema.
+- **Alternative rejected:** Alembic (a new dependency plus SQLAlchemy models we don't use; asyncpg is enough); keeping `CREATE TABLE` in each module's code (no record of what ran, and changing a column becomes guesswork).
+
+## 2026-12-09 — Request log: one row per request, no text, written after the response (Phase 1)
+- **Decision:**
+  - **Contents:** every `/v1/chat/completions` request (success, cache hit, fallback, error, stream, even an unknown alias) writes one `request_logs` row. It holds the request id, models, route, fallback path, cache status, tokens, cost in USD and INR, latency and time to first chunk.
+  - **No text:** prompt and response text are never stored.
+  - **Request id:** the id is a UUID, also returned as `x-saferoute-request-id`.
+  - **When:** the row is written by FastAPI background tasks, after the response is sent (for a stream, after its last chunk).
+  - **Fail open:** a database error is a warning, never a failed request.
+  - **No database:** with no `DATABASE_URL`, nothing is logged.
+  - **Error rows:** an unknown alias or a missing provider key now returns its 400 as a response, not a raised exception, so the background task still runs. The body is unchanged: `{"detail": ...}`.
+- **Reason:**
+  - **Why log:** a gateway is the one place that sees every call, so it is where cost, errors, fallbacks and cache value can be measured.
+  - **Why no text:** storing prompts would turn the log into a store of user data with privacy and retention duties. Counts and costs answer the questions we have.
+  - **Why after the response:** writing afterwards keeps the database off the request's critical path.
+- **Known limit:** if a client disconnects in the middle of a stream, Starlette may skip the background task, so that row can be lost.
+- **Alternative rejected:** writing the row before returning (adds database latency to every request); logging to a file (hard to total and query); storing hashed prompts (still linkable, and no use yet).
+
+## 2026-12-09 — How cost is calculated (Phase 1)
+- **Decision:**
+  - **Formula:** `cost_usd = prompt_tokens × input price + completion_tokens × output price`, with prices in USD per 1M tokens.
+  - **Where prices live:** `telemetry/prices.py`, one entry per model in the default chains. Each entry is the provider's official standard paid list price, with the source URL and the date checked (2026-12-09): Groq model pages, Google's Gemini pricing page, and Anthropic's pricing page.
+  - **Price tiers:** Haiku 5.5 costs more above 100k prompt tokens, and that tier is applied.
+  - **Unknown price or missing usage:** cost is NULL, never 0. Totals skip those rows and say how many there were.
+  - **Reasoning tokens:** OpenAI-format providers (Groq, checked live) count reasoning tokens inside `completion_tokens`, so they are not added again. `reasoning_tokens` is stored for information only. If a provider's `total_tokens` is larger than prompt + completion, the gap is treated as uncounted reasoning and billed as output.
+  - **Cache hits:** tokens and cost are 0, and `cost_saved_usd` is what the cached answer's usage would cost at the first-choice model's price.
+  - **Errors:** cost is NULL, because no usage is returned.
+  - **Fallback:** only the answering model's call is costed. Failed attempts return no usage, and providers do not bill them.
+  - **INR:** `cost_inr = cost_usd × USD_INR_RATE` (config; default 92.554, the RBI reference rate of 2026-12-08). Each row stores the rate it used, so old rows stay correct when the rate changes.
+- **Reason:**
+  - **List prices:** a free-tier key pays $0, which says nothing about what the traffic is worth. List prices make models and cache savings comparable.
+  - **NULL, not 0:** NULL stops an unknown price from looking free.
+  - **Total-token gap:** works whether or not a provider folds reasoning into `completion_tokens`, and never counts it twice.
+- **Caveats:**
+  - **Source of the rate:** read from cbonds' copy of the RBI rate; the RBI site's page could not be read by the scraper.
+  - **Prices:** checked by reading the pages once; they can change, so recheck when you add models or every few months.
+- **Alternative rejected:** a live exchange-rate API (a network call and a dependency per request, for a number that barely moves); a third-party price list such as LiteLLM's JSON (not the official source, and against our "build the core ourselves" rule).
+
+## 2026-12-09 — Streams always ask the provider for usage (Phase 1)
+- **Decision:** for every streaming request the gateway sends `stream_options.include_usage = true`, so the provider sends a final usage chunk. If the client did not ask for usage, `_relay` removes that chunk (or the `usage` field) before sending the stream on. Time to first chunk (`ttft_ms`) is measured when the gateway receives the first chunk.
+- **Reason:** without usage, streamed requests would have no tokens or cost, and streaming is how most chat apps call us. Removing the chunk keeps the stream exactly what the client asked for (OpenAI-compatible).
+- **Alternative rejected:** estimating tokens from the streamed text (wrong for reasoning tokens, which never appear in the text).
+
+## 2026-12-09 — Python logging set up in main.py (Phase 1)
+- **Decision:** `logging.basicConfig` at WARNING with the format `LEVEL module: message`, and the `saferoute` logger at INFO.
+- **Reason:** before this, our warnings were printed by Python's last-resort handler with no level or module, and INFO lines (such as "applied migrations") were not shown at all. Libraries stay at WARNING so httpx doesn't print a line per provider call.
+- **Alternative rejected:** a custom uvicorn log config file (more setup for the same result at this stage).
