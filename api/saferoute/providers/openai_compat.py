@@ -4,7 +4,7 @@ from typing import Any
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
-from saferoute.providers.base import Provider, ProviderError, unreachable
+from saferoute.providers.base import Provider, ProviderError, retry_after, unreachable
 
 # OpenAI-compatible endpoints, from each provider's docs (checked 2026-12-08).
 BASE_URLS = {
@@ -27,7 +27,11 @@ class OpenAICompatProvider(Provider):
         try:
             yield
         except APIStatusError as error:
-            raise ProviderError(error.status_code, error.response.content) from error
+            raise ProviderError(
+                error.status_code,
+                error.response.content,
+                retry_after(error.response.headers),
+            ) from error
         # APITimeoutError is a subclass of APIConnectionError: catch it first.
         except APITimeoutError as error:
             raise unreachable(self.name, 504, "timed out") from error

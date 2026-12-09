@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # repo root: api/saferoute/config.py -> parents[2]
@@ -20,9 +21,16 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434/v1"
     # Max seconds to wait for a provider (the SDK default is 600s).
     provider_timeout_seconds: float = 30
-    # What the aliases saferoute-fast / saferoute-smart (and saferoute-auto) resolve to.
-    cheap_model: str = "groq/openai/gpt-oss-20b"
-    strong_model: str = "groq/openai/gpt-oss-120b"
+    # Fallback chains behind the aliases: saferoute-fast uses the cheap chain,
+    # saferoute-smart the strong one, saferoute-auto picks a chain per request.
+    # Comma-separated provider/model list; the first one answers unless it fails.
+    cheap_chain: str = "groq/openai/gpt-oss-20b,gemini/gemini-3.5-flash-lite,anthropic/claude-haiku-5-5"
+    strong_chain: str = "groq/openai/gpt-oss-120b,anthropic/claude-sonnet-5-5"
+    # Max seconds for a whole chain (all attempts, retries and waits together).
+    fallback_budget_seconds: float = Field(default=45, gt=0)
+    # DEV ONLY: comma-separated provider names (e.g. "groq") that fail with 503
+    # before any network call, to test fallback. Config only, never per request.
+    fault_inject: str = ""
     # Exact response cache. Not set: caching is off (every response says "bypass").
     redis_url: str | None = None
     cache_ttl_seconds: int = 3600
@@ -34,6 +42,29 @@ class Settings(BaseSettings):
     # Min cosine similarity to reuse an answer (the guard checks every match too).
     # Picked with benchmarks/tune_semantic.py on the dev pairs; tables in docs/decisions.md.
     semantic_threshold: float = 0.94
+
+    @field_validator("cheap_chain", "strong_chain")
+    @classmethod
+    def _chain_not_empty(cls, value: str) -> str:
+        if not _split(value):
+            raise ValueError("needs at least one provider/model")
+        return value
+
+    @property
+    def cheap_models(self) -> tuple[str, ...]:
+        return _split(self.cheap_chain)
+
+    @property
+    def strong_models(self) -> tuple[str, ...]:
+        return _split(self.strong_chain)
+
+    @property
+    def faulty_providers(self) -> frozenset[str]:
+        return frozenset(_split(self.fault_inject))
+
+
+def _split(value: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in value.split(",") if part.strip())
 
 
 @lru_cache

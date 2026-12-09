@@ -65,7 +65,7 @@ class FakeProvider(Provider):
 def client() -> Iterator[TestClient]:
     # Never read the developer's real .env in tests.
     app.dependency_overrides[get_settings] = lambda: Settings(
-        _env_file=None, cheap_model="groq/cheap", strong_model="anthropic/strong"
+        _env_file=None, cheap_chain="groq/cheap", strong_chain="anthropic/strong"
     )
     yield TestClient(app)
     app.dependency_overrides.clear()

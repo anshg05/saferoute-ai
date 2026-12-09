@@ -11,7 +11,7 @@ from anthropic import (
     AsyncAnthropic,
 )
 
-from saferoute.providers.base import Provider, ProviderError, unreachable
+from saferoute.providers.base import Provider, ProviderError, retry_after, unreachable
 
 # Anthropic requires max_tokens; OpenAI does not, so we need a default.
 DEFAULT_MAX_TOKENS = 4096
@@ -121,7 +121,9 @@ def _provider_errors() -> Iterator[None]:
             "text/event-stream"
         )
         body = json.dumps(error.body).encode() if mid_stream else error.response.content
-        raise ProviderError(error.status_code, body) from error
+        raise ProviderError(
+            error.status_code, body, retry_after(error.response.headers)
+        ) from error
     # APITimeoutError is a subclass of APIConnectionError: catch it first.
     except APITimeoutError as error:
         raise unreachable("anthropic", 504, "timed out") from error
