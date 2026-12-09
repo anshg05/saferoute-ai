@@ -1,16 +1,29 @@
 import json
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 
 class ProviderError(Exception):
     """A provider answered with an HTTP error; the gateway returns it unchanged."""
 
-    def __init__(self, status_code: int, body: bytes) -> None:
+    def __init__(
+        self, status_code: int, body: bytes, retry_after: float | None = None
+    ) -> None:
         super().__init__(f"provider returned {status_code}")
         self.status_code = status_code
         self.body = body
+        # Seconds the provider asked us to wait (Retry-After header), if it said.
+        self.retry_after = retry_after
+
+
+def retry_after(headers: Mapping[str, str]) -> float | None:
+    """Retry-After in seconds. shortcut: the HTTP-date form is ignored (rare from LLM APIs)."""
+    try:
+        seconds = float(headers.get("retry-after", ""))
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
 
 
 def unreachable(provider: str, status_code: int, message: str) -> ProviderError:

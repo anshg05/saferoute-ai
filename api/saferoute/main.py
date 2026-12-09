@@ -12,14 +12,26 @@ from saferoute.cache.exact import ExactCache, cache_key, get_cache
 from saferoute.cache.semantic import SemanticCache, get_semantic_cache
 from saferoute.config import Settings, get_settings
 from saferoute.providers.base import Provider, ProviderError
+from saferoute.providers.fault import FaultyProvider
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
+from saferoute.routing.fallback import ChainFailed, run_chain
 from saferoute.routing.router import UnknownAlias, route
+
+# A stream after its first chunk is read: (first chunk or None, the rest).
+Stream = tuple[dict[str, Any] | None, AsyncIterator[dict[str, Any]]]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    if settings.faulty_providers:
+        logger.warning(
+            "!!! FAULT_INJECT is ON: %s will fail with 503 on every request. "
+            "Dev/testing only; never set it in production. !!!",
+            ", ".join(sorted(settings.faulty_providers)),
+        )
     # Create the semantic cache table and load the embedding model before serving.
-    await get_semantic_cache(get_settings()).warm_up()
+    await get_semantic_cache(settings).warm_up()
     yield
 
 
@@ -60,7 +72,10 @@ async def chat_completions(
 ) -> dict[str, Any] | Response:
     try:
         chosen = route(
-            request.model, request.messages, settings.cheap_model, settings.strong_model
+            request.model,
+            request.messages,
+            settings.cheap_models,
+            settings.strong_models,
         )
     except UnknownAlias as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -95,39 +110,75 @@ async def chat_completions(
             return hit.response
     headers["x-saferoute-cache"] = "miss" if key or semantic_query else "bypass"
 
-    provider_name, model = split_model(chosen.model)
-    try:
-        provider = lookup(provider_name)
-    except ProviderNotAvailable as error:
-        raise HTTPException(
-            status_code=400, detail=str(error), headers=headers
-        ) from error
+    def provider_for(name: str) -> Provider:
+        # Fault injection comes from config only; nothing in the request can turn it on.
+        if name in settings.faulty_providers:
+            return FaultyProvider(name)
+        return lookup(name)
+
+    async def chat(full_model: str) -> dict[str, Any]:
+        provider_name, model = split_model(full_model)
+        return await provider_for(provider_name).chat(model, request.messages, extra)
+
+    async def open_stream(full_model: str) -> Stream:
+        provider_name, model = split_model(full_model)
+        chunks = provider_for(provider_name).stream(model, request.messages, extra)
+        # Wait for the first chunk: until then a failure can still be a normal HTTP
+        # error, and the chain can still fall back to the next model.
+        return await anext(chunks, None), chunks
+
     try:
         if not request.stream:
-            result = await provider.chat(model, request.messages, extra)
-            # Only successful answers get here; errors raise above and are never cached.
-            if key:
-                await cache.set(key, result)
-            if semantic_query:
-                await semantic.store_answer(semantic_query, result)
-            response.headers.update(headers)  # applies because we return a plain dict
-            return result
-        chunks = provider.stream(model, request.messages, extra)
-        # Wait for the first chunk: until then a failure can still be a normal HTTP error.
-        first = await anext(chunks, None)
-    except ProviderError as error:
+            done = await run_chain(
+                chosen.models, chat, settings.fallback_budget_seconds
+            )
+        else:
+            opened = await run_chain(
+                chosen.models, open_stream, settings.fallback_budget_seconds
+            )
+    except ChainFailed as failed:
+        headers.update(_fallback_headers(failed.attempts))
+        if isinstance(failed.error, ProviderNotAvailable):
+            raise HTTPException(
+                status_code=400, detail=str(failed.error), headers=headers
+            ) from failed
         # Pass the provider's error (e.g. 401 bad key, 429 rate limit) through unchanged.
         return Response(
-            content=error.body,
-            status_code=error.status_code,
+            content=failed.error.body,
+            status_code=failed.error.status_code,
             media_type="application/json",
             headers=headers,
         )
+
+    if not request.stream:
+        headers.update(_fallback_headers(done.attempts, done.model))
+        # Only successful answers get here; errors raise above and are never cached.
+        # A fallback model's answer is not cached either: the key names the first
+        # choice, and a hit would keep serving the backup's answer after recovery.
+        if done.model == chosen.model:
+            if key:
+                await cache.set(key, done.value)
+            if semantic_query:
+                await semantic.store_answer(semantic_query, done.value)
+        response.headers.update(headers)  # applies because we return a plain dict
+        return done.value
+    headers.update(_fallback_headers(opened.attempts, opened.model))
+    first, chunks = opened.value
     return StreamingResponse(
-        _sse(provider_name, first, chunks),
+        _sse(split_model(opened.model)[0], first, chunks),
         media_type="text/event-stream",
         headers=headers,
     )
+
+
+def _fallback_headers(
+    attempts: list[str], answered: str | None = None
+) -> dict[str, str]:
+    """x-saferoute-model = who answered; x-saferoute-fallback only if >1 attempt."""
+    headers = {"x-saferoute-model": answered} if answered else {}
+    if len(attempts) > 1:
+        headers["x-saferoute-fallback"] = ">".join(attempts)
+    return headers
 
 
 def _event(data: dict[str, Any]) -> str:

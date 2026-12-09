@@ -194,3 +194,41 @@
 - **Decision:** `SEMANTIC_CACHE_ENABLED=false` by default (config and `.env.example`). The semantic cache runs only when it is `true` and `DATABASE_URL` is set. This replaces "on whenever `DATABASE_URL` is set", since `DATABASE_URL` will be needed for other features too.
 - **Reason:** a wrong semantic hit returns a confident answer to a different question, which is worse than no cache. The measured precision of 1.000 rests on 120 Claude-written pairs and 0 wrong out of 8 holdout hits, which is not yet enough evidence to turn it on for every app. The exact cache (always right) stays on.
 - **Alternative rejected:** on by default with the guard. Wait for evals on real traffic first (the Phase 3 eval gate).
+
+## 2026-12-09 — Fallback chains per tier (Phase 1)
+- **Decision:** `CHEAP_CHAIN` and `STRONG_CHAIN` (comma-separated `provider/model` lists) replace `CHEAP_MODEL` and `STRONG_MODEL`. The defaults are `groq/openai/gpt-oss-20b,gemini/gemini-3.5-flash-lite,anthropic/claude-haiku-5-5` and `groq/openai/gpt-oss-120b,anthropic/claude-sonnet-5-5`. The first model answers unless it fails. Both Anthropic IDs were checked with the Anthropic Models API on 2026-12-09.
+- **Reason:** one setting per tier, with no overlap. Keeping `CHEAP_MODEL` as well would mean two settings that disagree about what comes first. An empty chain is rejected when the config loads.
+- **Alternative rejected:** keeping `CHEAP_MODEL`/`STRONG_MODEL` and adding `*_FALLBACKS` lists. That is two places to read for one chain.
+
+## 2026-12-09 — When fallback and retry happen (Phase 1)
+- **Decision:**
+  - **Only aliases fall back** (`saferoute-fast`, `saferoute-smart`, `saferoute-auto`). A direct model gets exactly one attempt: no retry, no fallback, and its errors pass through as before.
+  - **Errors that fall back:** 401, 403, 404, 408, 429, 5xx, timeout (our 504) and connection error (our 502).
+  - **Errors that never fall back:** 400 and 422 stop the chain at once.
+  - **Missing provider:** a provider in the chain with no API key is skipped (`:unavailable`).
+  - **Retries:** 429, 5xx and timeouts get 1 retry on the same model, after an exponential backoff (0.5s × 2^n, random 50–100% jitter). Then the chain moves on.
+  - **Retry-After:** a value up to 5s is waited exactly. A larger value skips the retry and goes straight to the next model.
+  - **Time budget:** `FALLBACK_BUDGET_SECONDS` (default 45) covers the whole chain. A hanging attempt is cut off at the deadline, with a 504 "budget used up". When time runs out, the last error is returned.
+- **Reason:**
+  - **Direct models:** the user asked for that exact model, so silently swapping it would be a surprise.
+  - **400/422:** these mean the request itself is bad, so every model would reject it, and trying them only wastes time and money and hides the real error.
+  - **401/403/404:** these are about our key or model name at one provider. Another provider can help, but retrying the same one cannot.
+  - **Jitter:** it stops many clients from retrying in lockstep after the same outage.
+  - **Retry-After above the cap:** waiting less than the provider asked and retrying would likely fail again. The next model is the faster answer, and that is how we "cap" the wait.
+  - **Budget:** without it, three 30s provider timeouts would keep a caller waiting 90s+.
+- **Alternative rejected:** waiting `min(Retry-After, cap)` and then retrying anyway (likely a second 429); more retries per model (slower, and the next provider is usually the better bet); retrying direct models (changes behaviour for callers who chose a model on purpose).
+
+## 2026-12-09 — Streaming falls back only before the first chunk; fallback answers are not cached (Phase 1)
+- **Decision:**
+  - **Streaming:** a stream can fall back only until its first chunk arrives. After that, a failure is reported in-band as an error event, as before.
+  - **Caching:** an answer from any model other than the chain's first choice is never stored in the exact or semantic cache. A retry that succeeds on the first choice is cached normally.
+  - **Headers:** `x-saferoute-model` is the model that actually answered. `x-saferoute-fallback` lists every attempt (for example `groq/a:503>groq/a:503>gemini/b:ok`) and is sent only when there was more than one attempt, which includes a retry on the same model.
+- **Reason:**
+  - **Streaming:** once the first chunk is sent, the 200 status and part of the answer are already with the client, so switching models would splice two answers together.
+  - **Caching:** the cache key names the first-choice model. Caching the backup's answer under it would keep serving the backup's (often weaker) answer for the whole TTL, even after the first choice recovers, and the response headers would hide that it came from another model.
+- **Alternative rejected:** caching under the backup model's own key (a request never asks for that key while the first choice works, so it would almost never be hit); restarting a stream on another model mid-answer.
+
+## 2026-12-09 — FAULT_INJECT for testing fallback (Phase 1)
+- **Decision:** `FAULT_INJECT=groq` (comma-separated provider names) makes those providers fail with a 503 before any network call. It comes from config/environment only: no header or body field is read for it (there is a test for that). When it is on, the server logs a loud warning at startup.
+- **Reason:** fallback can be shown and tested end to end against real providers without waiting for a real outage. If a request could turn it on, anyone could make the gateway fail on demand.
+- **Alternative rejected:** a request header to inject faults (anyone could trigger it); mocking only in unit tests (that never proves the real server path works).

@@ -39,6 +39,8 @@ shadcn/ui + Recharts (dashboard/).
 - Never invent benchmark numbers. Results go in docs/benchmarks.md only from real runs, with run counts.
 - Red-team attacks run only against our own demo-app.
 - Record every design decision in docs/decisions.md (decision, reason, alternative rejected).
+- Windows: always write files as UTF-8 (Python: encoding='utf-8'). Prefer the Edit/Write tools over shell
+  heredocs or Python one-liners for editing files.
 
 ## Current phase
 Phase 1: gateway. (Update this line at the start of each phase.)

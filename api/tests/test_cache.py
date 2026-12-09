@@ -81,7 +81,7 @@ def provider() -> CountingProvider:
 @pytest.fixture
 def client(redis: FakeRedis, provider: CountingProvider) -> Iterator[TestClient]:
     app.dependency_overrides[get_settings] = lambda: Settings(
-        _env_file=None, cheap_model="groq/cheap", strong_model="groq/strong"
+        _env_file=None, cheap_chain="groq/cheap", strong_chain="groq/strong"
     )
     app.dependency_overrides[get_cache] = lambda: ExactCache(redis, 60)  # type: ignore[arg-type]
     app.dependency_overrides[get_provider_lookup] = lambda: lambda name: provider
