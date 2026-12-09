@@ -4,18 +4,26 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
-from fastapi.responses import StreamingResponse
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 from saferoute.cache.exact import ExactCache, cache_key, get_cache
 from saferoute.cache.semantic import SemanticCache, get_semantic_cache
 from saferoute.config import Settings, get_settings
+from saferoute.db.pool import get_pool
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.fault import FaultyProvider
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
 from saferoute.routing.fallback import ChainFailed, run_chain
 from saferoute.routing.router import UnknownAlias, route
+from saferoute.telemetry.request_log import RequestLog, RequestRecord, get_request_log
+
+# Our own messages show with level and module, e.g. "WARNING saferoute.cache.semantic: ...".
+# Libraries stay at WARNING so their per-request INFO lines don't flood the console.
+logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+logging.getLogger("saferoute").setLevel(logging.INFO)
+logger = logging.getLogger(__name__)
 
 # A stream after its first chunk is read: (first chunk or None, the rest).
 Stream = tuple[dict[str, Any] | None, AsyncIterator[dict[str, Any]]]
@@ -30,13 +38,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "Dev/testing only; never set it in production. !!!",
             ", ".join(sorted(settings.faulty_providers)),
         )
-    # Create the semantic cache table and load the embedding model before serving.
+    if settings.database_url:
+        # Apply migrations now. Fail open: without Postgres the gateway still serves,
+        # and the first request that needs the database tries again.
+        try:
+            await get_pool(settings.database_url)
+        except Exception as error:  # noqa: BLE001
+            logger.warning(
+                "database not ready at startup, will retry on use: %r", error
+            )
+    # Load the embedding model before serving.
     await get_semantic_cache(settings).warm_up()
     yield
 
 
 app = FastAPI(title="SafeRoute AI", lifespan=lifespan)
-logger = logging.getLogger(__name__)
 
 
 class ChatCompletionRequest(BaseModel):
@@ -66,10 +82,17 @@ async def chat_completions(
     settings: Annotated[Settings, Depends(get_settings)],
     cache: Annotated[ExactCache, Depends(get_cache)],
     semantic: Annotated[SemanticCache, Depends(get_semantic_cache)],
+    request_log: Annotated[RequestLog, Depends(get_request_log)],
+    background: BackgroundTasks,
     response: Response,
     # Clients send "x-saferoute-cache: no" to skip the cache for one request.
     x_saferoute_cache: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any] | Response:
+    record = RequestRecord(request.model, request.stream, settings.usd_inr_rate)
+    # Runs after the response is sent (for a stream: after its last chunk), so the
+    # database write never slows the answer down.
+    background.add_task(request_log.write, record)
+    headers = {"x-saferoute-request-id": str(record.request_id)}
     try:
         chosen = route(
             request.model,
@@ -78,9 +101,13 @@ async def chat_completions(
             settings.strong_models,
         )
     except UnknownAlias as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        record.failed(400, None, "unknown_alias")
+        return JSONResponse({"detail": str(error)}, status_code=400, headers=headers)
+    record.route, record.final_model = chosen.label, chosen.model
     # Show what the gateway did without touching the OpenAI-format body.
-    headers = {"x-saferoute-model": chosen.model, "x-saferoute-route": chosen.label}
+    headers.update(
+        {"x-saferoute-model": chosen.model, "x-saferoute-route": chosen.label}
+    )
     extra = request.model_dump(exclude_unset=True, exclude={"model", "messages"})
 
     # shortcut: streaming skips the cache; replaying a cached answer as chunks comes later.
@@ -91,6 +118,7 @@ async def chat_completions(
         key = cache_key(chosen.model, request.messages, extra)
         cached = await cache.get(key)
         if cached is not None:
+            record.cache_hit("hit", cached)
             response.headers.update({**headers, "x-saferoute-cache": "hit"})
             return cached
     # Exact first (cheap, always right), then semantic (reworded single-turn questions).
@@ -100,6 +128,7 @@ async def chat_completions(
             chosen.model, request.messages, extra
         )
         if hit is not None:
+            record.cache_hit("semantic_hit", hit.response)
             response.headers.update(
                 {
                     **headers,
@@ -109,6 +138,14 @@ async def chat_completions(
             )
             return hit.response
     headers["x-saferoute-cache"] = "miss" if key or semantic_query else "bypass"
+    record.cache_status = headers["x-saferoute-cache"]
+
+    client_wants_usage = bool((extra.get("stream_options") or {}).get("include_usage"))
+    if request.stream:
+        # Always ask for the final usage chunk so the log has tokens; _sse removes it
+        # again if the client did not ask for it.
+        options = {**(extra.get("stream_options") or {}), "include_usage": True}
+        extra = {**extra, "stream_options": options}
 
     def provider_for(name: str) -> Provider:
         # Fault injection comes from config only; nothing in the request can turn it on.
@@ -138,10 +175,15 @@ async def chat_completions(
             )
     except ChainFailed as failed:
         headers.update(_fallback_headers(failed.attempts))
+        record.fallback_path = headers.get("x-saferoute-fallback")
+        if failed.attempts:  # the model that failed last
+            record.final_model = failed.attempts[-1].rsplit(":", 1)[0]
         if isinstance(failed.error, ProviderNotAvailable):
-            raise HTTPException(
-                status_code=400, detail=str(failed.error), headers=headers
-            ) from failed
+            record.failed(400, None, "provider_not_available")
+            return JSONResponse(
+                {"detail": str(failed.error)}, status_code=400, headers=headers
+            )
+        record.failed(failed.error.status_code, failed.error.body, "provider_error")
         # Pass the provider's error (e.g. 401 bad key, 429 rate limit) through unchanged.
         return Response(
             content=failed.error.body,
@@ -152,6 +194,9 @@ async def chat_completions(
 
     if not request.stream:
         headers.update(_fallback_headers(done.attempts, done.model))
+        record.final_model = done.model
+        record.fallback_path = headers.get("x-saferoute-fallback")
+        record.add_usage(done.value.get("usage"))
         # Only successful answers get here; errors raise above and are never cached.
         # A fallback model's answer is not cached either: the key names the first
         # choice, and a hit would keep serving the backup's answer after recovery.
@@ -163,9 +208,12 @@ async def chat_completions(
         response.headers.update(headers)  # applies because we return a plain dict
         return done.value
     headers.update(_fallback_headers(opened.attempts, opened.model))
+    record.final_model = opened.model
+    record.fallback_path = headers.get("x-saferoute-fallback")
+    record.ttft_ms = record.elapsed_ms()
     first, chunks = opened.value
     return StreamingResponse(
-        _sse(split_model(opened.model)[0], first, chunks),
+        _sse(split_model(opened.model)[0], first, chunks, record, client_wants_usage),
         media_type="text/event-stream",
         headers=headers,
     )
@@ -198,22 +246,45 @@ def _error_event(provider_name: str, error: Exception) -> dict[str, Any]:
     return {"error": {"message": message, "type": "provider_error"}}
 
 
+def _relay(
+    chunk: dict[str, Any], record: RequestRecord, keep_usage: bool
+) -> dict[str, Any] | None:
+    """Log the usage chunk's tokens; drop usage the client didn't ask for (None = skip)."""
+    usage = chunk.get("usage")
+    if not usage:
+        return chunk
+    record.add_usage(usage)
+    if keep_usage:
+        return chunk
+    if not chunk.get("choices"):
+        return None  # the usage-only final chunk
+    return {name: value for name, value in chunk.items() if name != "usage"}
+
+
 async def _sse(
     provider_name: str,
     first: dict[str, Any] | None,
     chunks: AsyncIterator[dict[str, Any]],
+    record: RequestRecord,
+    keep_usage: bool,
 ) -> AsyncIterator[str]:
     """Server-Sent Events in OpenAI's format: one `data:` line per chunk, then [DONE]."""
     try:
         if first is not None:
-            yield _event(first)
+            relayed = _relay(first, record, keep_usage)
+            if relayed is not None:
+                yield _event(relayed)
             async for chunk in chunks:
-                yield _event(chunk)
+                relayed = _relay(chunk, record, keep_usage)
+                if relayed is not None:
+                    yield _event(relayed)
     except Exception as error:
         # The 200 status is already sent: report the failure in-band and end the stream.
         logger.exception("stream from %s failed", provider_name)
+        record.error_type = "stream_error"
         yield _event(_error_event(provider_name, error))
         return
     finally:
+        record.latency_ms = record.elapsed_ms()
         await chunks.aclose()  # type: ignore[attr-defined]
     yield "data: [DONE]\n\n"

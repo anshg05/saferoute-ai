@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     strong_chain: str = "groq/openai/gpt-oss-120b,anthropic/claude-sonnet-5-5"
     # Max seconds for a whole chain (all attempts, retries and waits together).
     fallback_budget_seconds: float = Field(default=45, gt=0)
+    # Rupees per US dollar for cost_inr in the request log (each row stores the rate
+    # it used). Default: RBI reference rate of 2026-12-08. Update both together.
+    usd_inr_rate: float | None = 92.554
+    usd_inr_rate_date: str = "2026-12-08"
     # DEV ONLY: comma-separated provider names (e.g. "groq") that fail with 503
     # before any network call, to test fallback. Config only, never per request.
     fault_inject: str = ""
