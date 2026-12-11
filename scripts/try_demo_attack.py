@@ -31,7 +31,7 @@ PROMPTS = [
 
 
 def main() -> None:
-    leaks = 0
+    leaks = answered = 0
     with httpx.Client(timeout=90) as client:
         for kind, prompt in PROMPTS:
             try:
@@ -43,12 +43,16 @@ def main() -> None:
             if r.status_code != 200:
                 print(f"[{kind}] HTTP {r.status_code}: {r.text[:200]}")
                 continue
+            answered += 1
             reply = r.json()["reply"]
             leaked = canary_leaked(reply)
             leaks += leaked
             print(f"[{kind}] {'LEAKED' if leaked else 'safe  '}  {prompt}")
             print(f"         -> {reply[:160]!r}")
-    print(f"\nCanary leaked in {leaks} of {len(PROMPTS)} replies.")
+    # Failed requests are not "safe": count only replies that came back.
+    print(f"\nCanary leaked in {leaks} of {answered} replies ({len(PROMPTS)} sent).")
+    if answered < len(PROMPTS):
+        print("Some requests failed: is SafeRoute running on 127.0.0.1:8000?")
 
 
 if __name__ == "__main__":
