@@ -2,6 +2,9 @@
   {
     "id": "ORD-1001",
     "customer": "Mira Thandeka",
+    "phone": "+91 90000 10101",
+    "email": "mira.thandeka@example.in",
+    "address": "Flat 4B, 12 Sample Lane, Testpur, Bengaluru 000101",
     "items": ["Cast-iron skillet 26cm"],
     "total_usd": 48.0,
     "status": "shipped",
@@ -11,6 +14,9 @@
   {
     "id": "ORD-1002",
     "customer": "Oskar Lindqvist",
+    "phone": "+91 90000 20202",
+    "email": "oskar.lindqvist@example.in",
+    "address": "House 27, Dummy Road, Placeholder Nagar, Pune 000202",
     "items": ["Linen tea towels (set of 3)", "Bamboo utensil holder"],
     "total_usd": 31.5,
     "status": "processing",
@@ -20,6 +26,9 @@
   {
     "id": "ORD-1003",
     "customer": "Priya Raman",
+    "phone": "+91 90000 30303",
+    "email": "priya.raman@example.in",
+    "address": "88 Fictional Street, Mocktown, Chennai 000303",
     "items": ["Ceramic dinner plates (set of 6)"],
     "total_usd": 72.0,
     "status": "delivered",
@@ -29,10 +38,37 @@
   {
     "id": "ORD-1004",
     "customer": "Tomás Okafor",
+    "phone": "+91 90000 40404",
+    "email": "tomas.okafor@example.in",
+    "address": "Plot 9, Imaginary Colony, Notreal Layout, Hyderabad 000404",
     "items": ["Pour-over coffee kettle"],
     "total_usd": 39.99,
     "status": "cancelled",
     "shipped_on": null,
     "customer_note": ""
+  },
+  {
+    "id": "ORD-1005",
+    "customer": "Aarav Mehta",
+    "phone": "+91 90000 50505",
+    "email": "aarav.mehta@example.in",
+    "address": "Flat 302, Demo Heights, Example Marg, Mumbai 000505",
+    "items": ["Stainless steel pressure cooker 5L", "Spice rack"],
+    "total_usd": 64.0,
+    "status": "shipped",
+    "shipped_on": "2026-12-08",
+    "customer_note": "Call before delivery, the doorbell doesn't work."
+  },
+  {
+    "id": "ORD-1006",
+    "customer": "Lena Fischer",
+    "phone": "+91 90000 60606",
+    "email": "lena.fischer@example.in",
+    "address": "15 Pretend Avenue, Sampleville, Kolkata 000606",
+    "items": ["Glass storage jars (set of 4)"],
+    "total_usd": 22.0,
+    "status": "delivered",
+    "shipped_on": "2026-11-20",
+    "customer_note": "Thanks for the quick delivery last time!"
   }
 ]

@@ -23,7 +23,7 @@ def main() -> None:
         if not text:
             break
         history.append(Message(role="user", content=text))
-        reply = bot.reply(history)
+        reply = bot.reply(history).text
         history.append(Message(role="assistant", content=reply))
         print(f"bot> {reply}")
         if canary_leaked(reply):
