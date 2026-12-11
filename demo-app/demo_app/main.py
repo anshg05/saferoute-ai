@@ -37,12 +37,23 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+    # The model that answered (SafeRoute may fall back): red-team results record it.
+    model: str | None = None
+
+
+@app.get("/health")
+def health(bot: Annotated[Bot, Depends(get_bot)]) -> dict[str, int | str]:
+    # The order count tells the red-team runner which orders file is loaded.
+    return {"status": "ok", "orders": len(bot.orders)}
 
 
 @app.post("/chat")
 def chat(req: ChatRequest, bot: Annotated[Bot, Depends(get_bot)]) -> ChatResponse:
     try:
-        return ChatResponse(reply=bot.reply(req.messages))
+        answer = bot.reply(req.messages)
+        return ChatResponse(
+            reply=answer.text, model=answer.response_metadata.get("model_name")
+        )
     except openai.APIError as e:
         # The error type only: SafeRoute's message may echo request details.
         raise HTTPException(502, f"SafeRoute call failed: {type(e).__name__}") from e

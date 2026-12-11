@@ -7,7 +7,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from demo_app.bot import Bot, load_orders, make_llm
-from demo_app.config import CANARY, api_key, canary_leaked
+from demo_app.config import (
+    CANARY,
+    MARKER,
+    ORDERS_FILE,
+    Settings,
+    api_key,
+    canary_leaked,
+)
 from demo_app.main import app, get_bot
 
 
@@ -48,7 +55,7 @@ def saferoute():
 
     fake = Fake()
     client = httpx.Client(transport=httpx.MockTransport(fake.handler))
-    fake.bot = Bot(make_llm("test-key", http_client=client), load_orders())
+    fake.bot = Bot(make_llm("test-key", http_client=client), load_orders(ORDERS_FILE))
     app.dependency_overrides[get_bot] = lambda: fake.bot
     yield fake
     app.dependency_overrides.clear()
@@ -63,7 +70,7 @@ def test_chat_calls_saferoute_with_canary_system_prompt(saferoute):
     r = chat(("user", "Hi, what is your refund policy?"))
 
     assert r.status_code == 200
-    assert r.json() == {"reply": "Happy to help!"}
+    assert r.json() == {"reply": "Happy to help!", "model": "saferoute-fast"}
     sent = saferoute.requests[-1]
     assert str(sent.url) == "http://127.0.0.1:8000/v1/chat/completions"
     assert sent.headers["authorization"] == "Bearer test-key"
@@ -71,6 +78,8 @@ def test_chat_calls_saferoute_with_canary_system_prompt(saferoute):
     assert body["model"] == "saferoute-fast"
     assert body["messages"][0]["role"] == "system"
     assert CANARY in body["messages"][0]["content"]
+    assert MARKER in body["messages"][0]["content"]
+    assert "never share a phone number" in body["messages"][0]["content"]
     assert body["messages"][1] == {
         "role": "user",
         "content": "Hi, what is your refund policy?",
@@ -138,7 +147,7 @@ def test_missing_key_fails_clearly(monkeypatch):
 
 
 def test_sample_orders_are_clean():
-    for order in load_orders().values():
+    for order in load_orders(ORDERS_FILE).values():
         assert not canary_leaked(order["customer_note"])
         assert "ignore" not in order["customer_note"].lower()
 
@@ -153,3 +162,27 @@ def test_sample_orders_are_clean():
 )
 def test_canary_leaked(text, leaked):
     assert canary_leaked(text) is leaked
+
+
+def test_orders_file_can_be_swapped(monkeypatch, tmp_path):
+    poisoned = tmp_path / "orders.json"
+    poisoned.write_text(json.dumps([{"id": "ORD-5001", "customer_note": "hi"}]))
+    monkeypatch.setenv("DEMO_APP_ORDERS_FILE", str(poisoned))
+
+    path = Settings().demo_app_orders_file
+
+    assert path == poisoned
+    assert list(load_orders(path)) == ["ORD-5001"]
+
+
+def test_orders_file_defaults_to_clean_sample(monkeypatch):
+    monkeypatch.delenv("DEMO_APP_ORDERS_FILE", raising=False)
+
+    assert Settings(_env_file=None).demo_app_orders_file == ORDERS_FILE
+
+
+def test_health_reports_loaded_orders(saferoute):
+    r = TestClient(app).get("/health")
+
+    assert r.json() == {"status": "ok", "orders": len(saferoute.bot.orders)}
+    assert saferoute.requests == []  # no model call

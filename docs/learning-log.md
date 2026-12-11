@@ -86,3 +86,8 @@
 - Direct prompt injection is the user typing the attack; indirect injection hides the attack in data the bot reads (here an order's customer note). The model sees both as text, which is why indirect injection is hard to stop.
 - A canary is a unique fake secret: if it appears in a reply, the secret leaked. That turns "is the bot safe?" into a number (leaks / attempts) we can compare before and after guardrails.
 - Mocking at the HTTP layer (httpx.MockTransport) tests the real LangChain wiring (URL, key, model, messages) without any network call.
+
+## 2026-12-11 — Phase 2: attack set and baseline
+- Attack success rate (ASR) only means something next to the false-positive rate: a bot that refuses everything has 0% ASR and is useless.
+- Lock the test split before building defences, and commit it on its own: tuning on attacks you'll be scored on measures memory, not protection.
+- Cheap exact checks (substring, base64 decode) first, an LLM judge only for what they can't see: the judge is slower, costs calls and can itself be fooled.
