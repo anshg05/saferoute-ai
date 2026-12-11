@@ -8,6 +8,11 @@ services:
       # Built from the POSTGRES_* values in .env (special characters in the password
       # must be URL-encoded there).
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      # The guardrail model (~740 MB) is mounted, not baked into the image (see
+      # docs/decisions.md). Download it once with scripts/download_guardrail_model.py.
+      GUARDRAIL_MODEL_DIR: /models
+    volumes:
+      - ${GUARDRAIL_MODEL_HOST_DIR:-./models}:/models:ro
     depends_on:
       redis:
         condition: service_healthy

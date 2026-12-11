@@ -57,6 +57,16 @@ class Settings(BaseSettings):
     # Picked with benchmarks/tune_semantic.py on the dev pairs; tables in docs/decisions.md.
     semantic_threshold: float = 0.94
 
+    # Input guardrail (saferoute/guardrails/injection.py). Without the model files rules
+    # still run and requests are marked guardrail_degraded (docs/decisions.md).
+    guardrail_enabled: bool = True
+    # Folder holding the DeBERTa ONNX files, mounted into Docker, never baked into the image.
+    guardrail_model_dir: str | None = None
+    # User/tool text scoring at least this goes to the LLM judge. Picked on DEV only.
+    guardrail_judge_threshold: float = 0.5
+    # <untrusted> text scoring at least this is blocked outright. Picked on DEV only.
+    guardrail_untrusted_threshold: float = 0.1
+
     @field_validator("cheap_chain", "strong_chain")
     @classmethod
     def _chain_not_empty(cls, value: str) -> str:

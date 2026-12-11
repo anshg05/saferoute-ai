@@ -8,6 +8,7 @@ import asyncpg
 import pytest
 
 from saferoute.auth import ApiKey, require_api_key
+from saferoute.guardrails.injection import InputGuardrail, get_input_guardrail
 from saferoute.main import app
 
 TEST_KEY = ApiKey(id=1, name="test", rate_limit_rpm=None)
@@ -44,3 +45,13 @@ def database_url() -> Iterator[str]:
         yield urlunsplit(urlsplit(admin_url)._replace(path=f"/{name}"))
     finally:
         asyncio.run(admin(f'DROP DATABASE "{name}" WITH (FORCE)'))
+
+
+@pytest.fixture(autouse=True)
+def guardrail_rules_only() -> Iterator[None]:
+    """Tests never load the 740 MB model or call the judge, whatever .env says."""
+    app.dependency_overrides[get_input_guardrail] = lambda: InputGuardrail(
+        None, None, 0.5, 0.5
+    )
+    yield
+    app.dependency_overrides.pop(get_input_guardrail, None)

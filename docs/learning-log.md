@@ -91,3 +91,8 @@
 - Attack success rate (ASR) only means something next to the false-positive rate: a bot that refuses everything has 0% ASR and is useless.
 - Lock the test split before building defences, and commit it on its own: tuning on attacks you'll be scored on measures memory, not protection.
 - Cheap exact checks (substring, base64 decode) first, an LLM judge only for what they can't see: the judge is slower, costs calls and can itself be fooled.
+
+## 2026-12-11 — Phase 2: input guardrail
+- Layers go from cheap and precise to slow and smart: rules, then a small classifier, then an LLM judge only for the uncertain band. A different trust level per source (data blocks directly, a customer's own text needs the judge) is how you keep false positives at zero without letting poisoned data through.
+- Spotlighting means marking outside text (`<untrusted>`) so a defence can scan the right spans, skip the app's own system text, and tell the model "this is data". The tag also has to be escaped inside the data, or an attacker closes it early.
+- Test the tool that tests you: the red-team judge quotes attacks, so our own guardrail blocked its calls (BadRequest looked like a rate limit). Measurements also drift: the same ONNX model was 47 ms in Step 1 and about 300 ms later on a busier machine, so always report latency with its conditions.

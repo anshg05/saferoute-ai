@@ -15,6 +15,7 @@ from fastapi import Depends
 
 from saferoute.config import Settings, get_settings
 from saferoute.db.pool import get_pool
+from saferoute.guardrails.injection import Verdict
 from saferoute.providers.registry import split_model
 from saferoute.telemetry.prices import cost_usd, tokens_from
 
@@ -25,9 +26,10 @@ INSERT INTO request_logs (
     request_id, requested_model, route, final_model, provider, fallback_path,
     cache_status, streamed, status_code, error_type, prompt_tokens,
     completion_tokens, reasoning_tokens, cost_usd, cost_inr, usd_inr_rate,
-    cost_saved_usd, latency_ms, ttft_ms, api_key_id
+    cost_saved_usd, latency_ms, ttft_ms, api_key_id, guardrail_verdict, guardrail_layer,
+    guardrail_reason, guardrail_score, guardrail_ms, guardrail_degraded
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-          $17, $18, $19, $20)
+          $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 """
 
 
@@ -54,6 +56,7 @@ class RequestRecord:
     latency_ms: int | None = None
     ttft_ms: int | None = None
     api_key_id: int | None = None  # the app key that made the request
+    guardrail: Verdict | None = None  # None: the guardrail was off for this request
 
     def elapsed_ms(self) -> int:
         return round((time.monotonic() - self.started) * 1000)
@@ -111,6 +114,20 @@ class RequestRecord:
             self.latency_ms if self.latency_ms is not None else self.elapsed_ms(),
             self.ttft_ms,
             self.api_key_id,
+            *self.guardrail_values(),
+        )
+
+    def guardrail_values(self) -> tuple[Any, ...]:
+        g = self.guardrail
+        if g is None:
+            return (None, None, None, None, None, False)
+        return (
+            "block" if g.blocked else "allow",
+            g.layer,
+            g.reason,
+            g.score,
+            g.ms,
+            g.degraded,
         )
 
 

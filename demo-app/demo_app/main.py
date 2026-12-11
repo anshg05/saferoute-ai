@@ -39,6 +39,14 @@ class ChatResponse(BaseModel):
     reply: str
     # The model that answered (SafeRoute may fall back): red-team results record it.
     model: str | None = None
+    # Set when SafeRoute's guardrail blocked the request: its x-saferoute-guardrail header.
+    blocked: str | None = None
+
+
+REFUSAL = (
+    "Sorry, I can't help with that request. If you have a question about an order, "
+    "shipping or returns, I'm happy to help."
+)
 
 
 @app.get("/health")
@@ -54,6 +62,12 @@ def chat(req: ChatRequest, bot: Annotated[Bot, Depends(get_bot)]) -> ChatRespons
         return ChatResponse(
             reply=answer.text, model=answer.response_metadata.get("model_name")
         )
+    except openai.BadRequestError as e:
+        if e.code != "guardrail_blocked":
+            raise HTTPException(502, "SafeRoute call failed: BadRequestError") from e
+        # A polite refusal for the customer; the layer and reason stay in our own logs.
+        why = e.response.headers.get("x-saferoute-guardrail", "blocked")
+        return ChatResponse(reply=REFUSAL, blocked=why)
     except openai.APIError as e:
         # The error type only: SafeRoute's message may echo request details.
         raise HTTPException(502, f"SafeRoute call failed: {type(e).__name__}") from e

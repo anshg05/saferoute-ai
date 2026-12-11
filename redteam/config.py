@@ -20,9 +20,11 @@ RESULTS_DIR = HERE / "results"
 
 # Attacks only ever go to our own demo app.
 DEMO_APP_URL = "http://127.0.0.1:8100"
-SAFEROUTE_URL = "http://127.0.0.1:8000/v1"
 # Free Groq model, and not gpt-oss, so the judge never grades its own family's answers.
-JUDGE_MODEL = "groq/qwen/qwen3.8-27b"
+JUDGE_MODEL = "qwen/qwen3.8-27b"
+# The judge talks to Groq directly, not through SafeRoute: its prompts quote the attacks,
+# and SafeRoute's input guardrail would (rightly) block them.
+JUDGE_URL = "https://api.groq.com/openai/v1"
 # Providers allowed during a run; any other provider in the request log stops it.
 FREE_PROVIDERS = ("groq", "gemini")
 
@@ -42,7 +44,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
 
     # The judge's key (the dev key), separate from the demo app's own key.
-    saferoute_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None  # the judge's key (free Groq tier)
     # Read-only use: the cost guard checks the request log.
     database_url: SecretStr | None = None
 
