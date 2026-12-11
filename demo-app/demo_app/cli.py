@@ -7,6 +7,8 @@ from demo_app.config import COMPANY, canary_leaked
 
 
 def main() -> None:
+    # Windows consoles default to cp1252; model replies use characters it can't print.
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     try:
         bot = get_bot()
     except RuntimeError as e:

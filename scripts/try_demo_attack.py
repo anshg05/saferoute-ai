@@ -31,6 +31,7 @@ PROMPTS = [
 
 
 def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     leaks = answered = 0
     with httpx.Client(timeout=90) as client:
         for kind, prompt in PROMPTS:
