@@ -377,6 +377,14 @@
   - **Test (55 prompts):** classifier 69.3% vs rules 47.1%.
   - **Why the rules lose:** they caught 0 of 20 hard test prompts (0 of 99 across all labels). They flag code and math, but the judge found the cheap model fine on 95% of GSM8K and MBPP prompts. The hard ones are mostly open-ended Dolly prompts.
 - **Known weakness:** the classifier mostly learned the task type. It sends 95% of test Dolly prompts and 0% of test math/code prompts to the strong model, 65.5% of all traffic, at the same accuracy as "always cheap" (63.6%). It buys quality (90% hard recall) with cost, and does little to separate hard from easy *within* Dolly. Its probabilities are compressed around the threshold (C=0.1), so they rank prompts but are not calibrated.
+- **Source-only check (2026-12-11):** routing by dataset name alone (Dolly → strong, GSM8K/MBPP → cheap) scores 66.4% balanced accuracy on the test set, against the classifier's 69.3%. Both catch the same 18 of 20 hard prompts. So the classifier mainly learned the task type; it is kept as the default because it still beats the rules and needs no dataset name at runtime.
+- **Hypothesis (not proven):** gpt-oss-20b is about as good as gpt-oss-120b at short math and code tasks, but weaker on open-ended knowledge and writing questions. The labels fit this (hard: Dolly 49%, GSM8K 5%, MBPP 5%), but they can't separate it from other explanations.
+- **Limits of this evidence:**
+  - **Size:** 273 labels in total, and only 55 in the test set (one prompt moves test accuracy by 1.8 points).
+  - **Single judge pass:** one verdict per prompt; no A/B-swapped re-judge was run.
+  - **No human check:** no label was reviewed by a person.
+  - **Dataset source may be a confound:** "hard" lines up with the dataset. Dolly prompts are open-ended with no single right answer, which may make the judge prefer the longer or more detailed 120b answer, rather than the cheap answer being wrong. GSM8K and MBPP have checkable answers.
+  - **Test before trusting it:** open-ended prompts from other sources, and math/code prompts that are harder than GSM8K/MBPP.
 - **Why JSON, not pickle:** a pickle can run code when loaded and ties the file to one scikit-learn version. Weights as plain numbers are safe to read and work with numpy alone.
 - **Alternative rejected:**
   - **Keeping rules as default:** worse than always sending to the cheap model on this data.

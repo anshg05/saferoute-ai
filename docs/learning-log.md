@@ -79,3 +79,5 @@
 - Pick every setting (C, threshold) with cross-validation on the training part only, and score the test set once at the end; otherwise the test number measures how well we tuned to the test, not how well the router generalises.
 - Accuracy alone can mislead: "always cheap" scored 63.6%, the same as the classifier. Hard recall (quality) and share sent to strong (cost) show the real trade-off.
 - A model can be shipped as plain numbers: logistic regression is just weights + bias, so the gateway needs a dot product, not the training library (and no pickle, which can run code when loaded).
+- Always compare a learned model with the dumbest baseline that could explain it: routing by dataset name scored almost as well as the classifier, so it mainly learned the task type, not difficulty.
+- A threshold table shows whether there is a cheaper operating point. Here the probabilities sat in a narrow band, so a small threshold change swung strong traffic from 65% to 24% and hard recall from 91% to 32%.

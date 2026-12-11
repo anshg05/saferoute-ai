@@ -111,13 +111,25 @@ def main() -> None:
     threshold = best_threshold(ytr, oof[c_best])
     print(f"Picked on CV: C={c_best}, threshold={threshold:.3f}")
 
+    # Reference: route by dataset alone (dolly -> strong, gsm8k/mbpp -> cheap). If the
+    # classifier scores close to this, it mainly learned the task type.
+    source_only = np.array([it["source"] == "dolly" for it in items]).astype(int)
+
     cv_strong = (oof[c_best] >= threshold).astype(int)
     table(
         f"CV on the 80% (out-of-fold, {len(ytr)} prompts; threshold picked on these, so optimistic)",
         [
             ("always cheap", metrics(ytr, np.zeros_like(ytr))),
+            ("source-only", metrics(ytr, source_only[idx_train])),
             ("rules", metrics(ytr, rules[idx_train])),
             ("classifier", metrics(ytr, cv_strong)),
+        ],
+    )
+    table(
+        f"Threshold trade-off on CV predictions (C={c_best}; picked {threshold:.3f})",
+        [
+            (f"threshold {t:.2f}", metrics(ytr, (oof[c_best] >= t).astype(int)))
+            for t in np.arange(0.30, 0.601, 0.02)
         ],
     )
 
@@ -137,7 +149,11 @@ def main() -> None:
     results = {name: metrics(yte, s) for name, s in test_strong.items()}
     table(
         f"TEST set ({len(yte)} prompts, scored once)",
-        [("always cheap", metrics(yte, np.zeros_like(yte)))] + list(results.items()),
+        [
+            ("always cheap", metrics(yte, np.zeros_like(yte))),
+            ("source-only", metrics(yte, source_only[idx_test])),
+        ]
+        + list(results.items()),
     )
     by_source = []
     for source in SOURCES:
