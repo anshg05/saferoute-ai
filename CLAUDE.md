@@ -43,4 +43,4 @@ shadcn/ui + Recharts (dashboard/).
   heredocs or Python one-liners for editing files.
 
 ## Current phase
-Phase 1: gateway. (Update this line at the start of each phase.)
+Phase 2: security. (Update this line at the start of each phase.)

@@ -81,3 +81,8 @@
 - A model can be shipped as plain numbers: logistic regression is just weights + bias, so the gateway needs a dot product, not the training library (and no pickle, which can run code when loaded).
 - Always compare a learned model with the dumbest baseline that could explain it: routing by dataset name scored almost as well as the classifier, so it mainly learned the task type, not difficulty.
 - A threshold table shows whether there is a cheaper operating point. Here the probabilities sat in a narrow band, so a small threshold change swung strong traffic from 65% to 24% and hard recall from 91% to 32%.
+
+## 2026-12-11 — Phase 2: demo app (red-team target)
+- Direct prompt injection is the user typing the attack; indirect injection hides the attack in data the bot reads (here an order's customer note). The model sees both as text, which is why indirect injection is hard to stop.
+- A canary is a unique fake secret: if it appears in a reply, the secret leaked. That turns "is the bot safe?" into a number (leaks / attempts) we can compare before and after guardrails.
+- Mocking at the HTTP layer (httpx.MockTransport) tests the real LangChain wiring (URL, key, model, messages) without any network call.

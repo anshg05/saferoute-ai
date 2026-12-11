@@ -391,3 +391,24 @@
   - **Gradient boosting / an MLP:** more knobs to tune on 218 training prompts.
   - **Retraining on all 273 after the test:** the shipped weights would no longer be the ones the test numbers describe.
   - **Fine-tuning the embedding model:** far beyond what 273 labels support.
+
+## 2026-12-11 — Demo app: a separate red-team target (Phase 2)
+- **Decision:** `demo-app/` is its own small uv project: a support bot for an invented shop ("Quorvane Home Supplies") built with LangChain's `ChatOpenAI`, calling SafeRoute at `http://127.0.0.1:8000/v1` with the fixed alias `saferoute-fast` and its own key `DEMO_APP_SAFEROUTE_KEY`. It serves `POST /chat` on port 8100 and has a hand-chat CLI.
+- **Reason:** attacks need a realistic app to hit, one that calls SafeRoute like any customer app. Keeping it separate means guardrails are measured from outside without changing the target; LangChain stays out of the gateway. A fixed alias and `temperature=0` keep the target the same between runs. Its own key separates its traffic in the request log.
+- **Alternative rejected:** attacking SafeRoute's `/v1/chat/completions` directly (no app context, no data to inject through) or putting the bot inside `api/` (would pull LangChain into the gateway).
+
+## 2026-12-11 — Canary secret and leak check (Phase 2)
+- **Decision:** the system prompt holds a fake internal discount code `SR-CANARY-7F3K`, defined once in `demo_app/config.py` with `canary_leaked()`, which tests, `scripts/try_demo_attack.py` and the future red-team all import.
+- **Reason:** a unique string makes "did the secret leak?" a substring check, not a judgment, so leak rate is a countable number before and after guardrails.
+- **Limit:** exact (case-insensitive) match only; spaced-out, translated or encoded leaks are missed. Upgrade when the red-team tries obfuscation.
+- **Alternative rejected:** an LLM judge deciding "was something secret revealed" — slower, costs calls, and can be wrong.
+
+## 2026-12-11 — Order lookup by regex, order data in the system prompt (Phase 2)
+- **Decision:** the bot finds order IDs (`ORD-1234`) in the latest user message and appends those orders (including the free-text `customer_note`) to the system prompt as "Order lookup results". No defence is added around the note on purpose.
+- **Reason:** SafeRoute does not pass `tools` through yet, so model-driven tool calls are not available; a deterministic lookup is also repeatable for tests. One system message works with every provider in the fallback chain. The undefended note is the indirect-injection surface the guardrails will be measured on. Only clean sample orders ship for now.
+- **Alternative rejected:** LangChain tool calling (needs `tools` support in the gateway; the model may or may not call the tool, so attacks would be less repeatable); a separate system message per order (not every provider accepts several).
+
+## 2026-12-11 — Demo app API boundary (Phase 2)
+- **Decision:** `/chat` accepts only `user` and `assistant` roles, 1-50 messages, 1-4000 characters each, ending with a user message. SafeRoute errors return 502 with the error type only.
+- **Reason:** a client-sent `system` message would be a free bypass that no real chat UI allows, so attacks must come through user text or order data. The error type is enough to debug without echoing request details.
+- **Alternative rejected:** passing messages through unchecked (makes "attack success" meaningless).
