@@ -235,7 +235,7 @@ class SemanticCache:
 
 
 @lru_cache  # one model in memory for the whole process
-def _embedder() -> Embedder:
+def shared_embedder() -> Embedder:
     return Embedder()
 
 
@@ -251,5 +251,8 @@ def get_semantic_cache(
     on = settings.semantic_cache_enabled and settings.database_url
     store = _store(settings.database_url) if on else None
     return SemanticCache(
-        store, _embedder(), settings.semantic_threshold, settings.cache_ttl_seconds
+        store,
+        shared_embedder(),
+        settings.semantic_threshold,
+        settings.cache_ttl_seconds,
     )

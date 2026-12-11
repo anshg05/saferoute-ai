@@ -335,3 +335,59 @@
 - **Decision:** `scripts/gateway.py` builds the OpenAI client for every `try_*.py` script from `SAFEROUTE_API_KEY` in `.env` (read through `Settings`; the server itself never uses this value). If the key is missing, the script exits with the exact command to create one.
 - **Reason:** six scripts had six copies of the same client setup. One place now holds the key handling and the 127.0.0.1 / timeout choices.
 - **Alternative rejected:** each script reading the variable itself (six places to get wrong).
+
+## 2026-12-09 — Router dataset: 500 prompts from Dolly, GSM8K and MBPP (Phase 1)
+- **Decision:** `benchmarks/router/prompts.jsonl`, built by `build_prompts.py` (standard library only, seed 20261209):
+  - **Mix:** 350 from databricks-dolly-15k (CC BY-SA 3.0, pinned revision), 75 from GSM8K test (MIT), 75 from MBPP test (CC BY 4.0).
+  - **Order:** shuffled, so any first N is a fair sample.
+  - **Length:** Dolly prompts over 4000 characters are skipped, not cut.
+  - **MBPP prompts:** include the three test asserts, which fix the function name.
+- **Reason:** mostly everyday requests (what the gateway will mostly see), plus math and code, where cheap models more often fail. All three are permissively licensed. Dolly's share-alike means our files carry CC BY-SA 3.0 (see `benchmarks/router/README.md`).
+- **Alternative rejected:** the `datasets` library (a new dependency for three downloads); writing our own prompts (biased toward what we expect the router to see); LMSYS-Chat-1M (real chats, but a restrictive license).
+
+## 2026-12-09 — Router labels: compare real answers, judged blind (Phase 1)
+- **Decision:**
+  - **Answers:** each prompt goes through SafeRoute to `groq/openai/gpt-oss-20b` (cheap) and `groq/openai/gpt-oss-120b` (strong), with `x-saferoute-cache: no` and up to 8192 tokens per answer.
+  - **Judge:** `anthropic/claude-sonnet-5-5` sees the request and both answers as A and B, without knowing which model wrote which, and answers `A`, `B` or `equal` with a short reason.
+  - **Label:** `hard` = the strong answer clearly won (the cheap one was clearly worse); `equal` or a cheap win = `easy`.
+  - **Saved:** raw answers, finish reasons, verdict, reason, A/B order and request ids.
+  - **Resumable:** each prompt is appended to `labels.jsonl` when done; reruns skip done ids; a failed prompt is not saved and is retried next run.
+- **Reason:**
+  - **Real answers, not keywords:** "hard" means the cheap model actually fails at the task. Keywords only guess at that: a short math question can be easy, and a long chatty one hard.
+  - **Judge choice:** a third, stronger model from another family, so it isn't grading its own model's style.
+  - **Blind:** mapping the verdict back to cheap/strong after judging keeps model identity out of it.
+  - **Token cap:** in the pilot at 2048 tokens, 6 of 40 answers were cut off (gpt-oss spends tokens on hidden reasoning), which would have labelled the cap rather than the model.
+- **Position bias mitigation:** the cheap answer's letter is random per prompt, but seeded by the prompt id so reruns show the same order. The stored `cheap_was` lets us check for bias. In the 39-prompt pilot, cheap was shown as A 20 times, and the judge picked A 8 times and B 10 times.
+- **Temperature:** Sonnet 5.5 rejects `temperature` (400: only default sampling is accepted), so the judge runs at its default and verdicts are not exactly repeatable. Its default thinking counts toward `max_tokens`, so the judge gets 4000.
+- **Alternative rejected:**
+  - **Keyword or length rules:** they guess difficulty instead of measuring it.
+  - **Judging each pair in both orders:** cancels position bias, but doubles the judge cost, the biggest part. Revisit if the stored order shows a bias.
+  - **The strong model as judge:** it would favour its own answers.
+  - **Scoring against reference answers:** works for GSM8K and MBPP, but not for most Dolly prompts.
+
+## 2026-12-09 — Trained router: logistic regression on prompt embeddings (Phase 1)
+- **Decision:**
+  - **Model:** logistic regression on bge-small embeddings of what the user wrote (`benchmarks/router/train.py`). p(hard) ≥ threshold goes to the strong chain.
+  - **Settings:** `ROUTER=rules|classifier`, default `classifier`. The `x-saferoute-route` header shows e.g. `strong:classifier:0.37` (tier, then router and p(hard)).
+  - **Data:** the 273 labels (the labelling run was stopped by choice at 273 of 500).
+  - **Split:** stratified 80/20 (seed 20261209). C (0.1 from 0.1/1/10/100, by CV ROC AUC) and the threshold (0.359, best CV balanced accuracy) were picked with 5-fold stratified CV on the 80% only. The 20% test set was scored once.
+  - **Runtime:** scikit-learn is a dev dependency only. Weights, bias and threshold ship as JSON (`api/saferoute/routing/router_weights.json`), and the gateway computes one numpy dot product. numpy is now a direct dependency; it was already installed through fastembed.
+  - **Fail open:** if embedding fails, the request uses the rules router.
+- **Reason for the default:** the winner rule was fixed before the test run: higher balanced accuracy (the mean of hard recall and easy recall, so missed hard prompts and wasted strong calls count equally).
+  - **Test (55 prompts):** classifier 69.3% vs rules 47.1%.
+  - **Why the rules lose:** they caught 0 of 20 hard test prompts (0 of 99 across all labels). They flag code and math, but the judge found the cheap model fine on 95% of GSM8K and MBPP prompts. The hard ones are mostly open-ended Dolly prompts.
+- **Known weakness:** the classifier mostly learned the task type. It sends 95% of test Dolly prompts and 0% of test math/code prompts to the strong model, 65.5% of all traffic, at the same accuracy as "always cheap" (63.6%). It buys quality (90% hard recall) with cost, and does little to separate hard from easy *within* Dolly. Its probabilities are compressed around the threshold (C=0.1), so they rank prompts but are not calibrated.
+- **Source-only check (2026-12-11):** routing by dataset name alone (Dolly → strong, GSM8K/MBPP → cheap) scores 66.4% balanced accuracy on the test set, against the classifier's 69.3%. Both catch the same 18 of 20 hard prompts. So the classifier mainly learned the task type; it is kept as the default because it still beats the rules and needs no dataset name at runtime.
+- **Hypothesis (not proven):** gpt-oss-20b is about as good as gpt-oss-120b at short math and code tasks, but weaker on open-ended knowledge and writing questions. The labels fit this (hard: Dolly 49%, GSM8K 5%, MBPP 5%), but they can't separate it from other explanations.
+- **Limits of this evidence:**
+  - **Size:** 273 labels in total, and only 55 in the test set (one prompt moves test accuracy by 1.8 points).
+  - **Single judge pass:** one verdict per prompt; no A/B-swapped re-judge was run.
+  - **No human check:** no label was reviewed by a person.
+  - **Dataset source may be a confound:** "hard" lines up with the dataset. Dolly prompts are open-ended with no single right answer, which may make the judge prefer the longer or more detailed 120b answer, rather than the cheap answer being wrong. GSM8K and MBPP have checkable answers.
+  - **Test before trusting it:** open-ended prompts from other sources, and math/code prompts that are harder than GSM8K/MBPP.
+- **Why JSON, not pickle:** a pickle can run code when loaded and ties the file to one scikit-learn version. Weights as plain numbers are safe to read and work with numpy alone.
+- **Alternative rejected:**
+  - **Keeping rules as default:** worse than always sending to the cheap model on this data.
+  - **Gradient boosting / an MLP:** more knobs to tune on 218 training prompts.
+  - **Retraining on all 273 after the test:** the shipped weights would no longer be the ones the test numbers describe.
+  - **Fine-tuning the embedding model:** far beyond what 273 labels support.

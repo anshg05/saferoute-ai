@@ -17,6 +17,7 @@ from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.fault import FaultyProvider
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
 from saferoute.ratelimit import RateLimiter, get_rate_limiter
+from saferoute.routing.classifier import ClassifierRouter, get_classifier_router
 from saferoute.routing.fallback import ChainFailed, run_chain
 from saferoute.routing.router import UnknownAlias, route
 from saferoute.telemetry.request_log import RequestLog, RequestRecord, get_request_log
@@ -51,6 +52,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
     # Load the embedding model before serving.
     await get_semantic_cache(settings).warm_up()
+    classifier = get_classifier_router(settings)
+    if classifier is not None:
+        await classifier.warm_up()
     yield
     await close_pools()
 
@@ -94,6 +98,7 @@ async def chat_completions(
     semantic: Annotated[SemanticCache, Depends(get_semantic_cache)],
     request_log: Annotated[RequestLog, Depends(get_request_log)],
     limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
+    classifier: Annotated[ClassifierRouter | None, Depends(get_classifier_router)],
     # Every /v1 endpoint must take this: no valid key, no request (401/503 before here).
     api_key: Annotated[ApiKey, Depends(require_api_key)],
     background: BackgroundTasks,
@@ -123,12 +128,16 @@ async def chat_completions(
             "code": "rate_limit_exceeded",
         }
         return JSONResponse({"error": error}, status_code=429, headers=headers)
+    decision = None
+    if classifier is not None and request.model == "saferoute-auto":
+        decision = await classifier.decide(request.messages)
     try:
         chosen = route(
             request.model,
             request.messages,
             settings.cheap_models,
             settings.strong_models,
+            decision,
         )
     except UnknownAlias as error:
         record.failed(400, None, "unknown_alias")

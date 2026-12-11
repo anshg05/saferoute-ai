@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,6 +27,10 @@ class Settings(BaseSettings):
     # Comma-separated provider/model list; the first one answers unless it fails.
     cheap_chain: str = "groq/openai/gpt-oss-20b,gemini/gemini-3.5-flash-lite,anthropic/claude-haiku-5-5"
     strong_chain: str = "groq/openai/gpt-oss-120b,anthropic/claude-sonnet-5-5"
+    # How saferoute-auto picks a chain: "classifier" (trained on judged labels,
+    # benchmarks/router/train.py) or "rules" (keyword/code/math rules). Classifier won
+    # on the held-out test set; numbers and caveats in docs/benchmarks.md.
+    router: Literal["rules", "classifier"] = "classifier"
     # Max seconds for a whole chain (all attempts, retries and waits together).
     fallback_budget_seconds: float = Field(default=45, gt=0)
     # Requests per minute per API key, unless the key has its own limit (needs Redis).

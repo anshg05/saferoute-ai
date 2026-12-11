@@ -91,23 +91,27 @@ def estimate_tokens(text: str) -> int:
     return len(text) // CHARS_PER_TOKEN
 
 
+def user_text(messages: list[dict[str, Any]]) -> str:
+    """Everything the user wrote. System prompts often mention code or analysis
+    without the request itself being hard, so routing looks only at this."""
+    return "\n".join(
+        _text(m.get("content")) for m in messages if m.get("role") == "user"
+    )
+
+
 def decide(messages: list[dict[str, Any]]) -> RouteDecision:
     """First matching rule wins; nothing matched -> cheap."""
     all_text = "\n".join(_text(m.get("content")) for m in messages)
-    # Content rules look only at what the user wrote: system prompts often mention
-    # code or analysis without the request itself being hard.
-    user_text = "\n".join(
-        _text(m.get("content")) for m in messages if m.get("role") == "user"
-    )
+    asked = user_text(messages)
     turns = sum(1 for m in messages if m.get("role") in ("user", "assistant"))
 
     if estimate_tokens(all_text) >= LONG_PROMPT_TOKENS:
         return RouteDecision("strong", "long_prompt")
-    if _CODE.search(user_text):
+    if _CODE.search(asked):
         return RouteDecision("strong", "code_detected")
-    if _MATH.search(user_text):
+    if _MATH.search(asked):
         return RouteDecision("strong", "math_detected")
-    if _REASONING.search(user_text):
+    if _REASONING.search(asked):
         return RouteDecision("strong", "reasoning_keywords")
     if turns >= LONG_CONVERSATION_MESSAGES:
         return RouteDecision("strong", "long_conversation")
