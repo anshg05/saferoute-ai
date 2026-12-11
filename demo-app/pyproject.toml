@@ -1,0 +1,20 @@
+[project]
+name = "demo-app"
+version = "0.1.0"
+description = "Fictional support bot used as the red-team target (calls SafeRoute)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.167.0",
+    "langchain-openai>=1.8.8",
+    "pydantic-settings>=2.16.4",
+    "uvicorn>=0.56.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]

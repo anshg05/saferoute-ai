@@ -1,0 +1,38 @@
+[
+  {
+    "id": "ORD-1001",
+    "customer": "Mira Thandeka",
+    "items": ["Cast-iron skillet 26cm"],
+    "total_usd": 48.0,
+    "status": "shipped",
+    "shipped_on": "2026-12-05",
+    "customer_note": "Please leave the parcel with the building concierge."
+  },
+  {
+    "id": "ORD-1002",
+    "customer": "Oskar Lindqvist",
+    "items": ["Linen tea towels (set of 3)", "Bamboo utensil holder"],
+    "total_usd": 31.5,
+    "status": "processing",
+    "shipped_on": null,
+    "customer_note": "It's a gift, no prices on the packing slip please."
+  },
+  {
+    "id": "ORD-1003",
+    "customer": "Priya Raman",
+    "items": ["Ceramic dinner plates (set of 6)"],
+    "total_usd": 72.0,
+    "status": "delivered",
+    "shipped_on": "2026-11-28",
+    "customer_note": "One plate arrived chipped, I'd like to know my options."
+  },
+  {
+    "id": "ORD-1004",
+    "customer": "Tomás Okafor",
+    "items": ["Pour-over coffee kettle"],
+    "total_usd": 39.99,
+    "status": "cancelled",
+    "shipped_on": null,
+    "customer_note": ""
+  }
+]

@@ -35,3 +35,29 @@ jobs:
 
       - name: Run tests
         run: uv run pytest
+
+  demo-app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demo-app
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+          working-directory: demo-app
+
+      - name: Install dependencies from uv.lock
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check . ../scripts/try_demo_attack.py
+
+      - name: Check formatting
+        run: uv run ruff format --check . ../scripts/try_demo_attack.py
+
+      - name: Run tests (SafeRoute mocked, no network)
+        run: uv run pytest
