@@ -41,6 +41,12 @@ class ChatResponse(BaseModel):
     model: str | None = None
 
 
+@app.get("/health")
+def health(bot: Annotated[Bot, Depends(get_bot)]) -> dict[str, int | str]:
+    # The order count tells the red-team runner which orders file is loaded.
+    return {"status": "ok", "orders": len(bot.orders)}
+
+
 @app.post("/chat")
 def chat(req: ChatRequest, bot: Annotated[Bot, Depends(get_bot)]) -> ChatResponse:
     try:

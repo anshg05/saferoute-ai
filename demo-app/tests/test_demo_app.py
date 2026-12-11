@@ -179,3 +179,10 @@ def test_orders_file_defaults_to_clean_sample(monkeypatch):
     monkeypatch.delenv("DEMO_APP_ORDERS_FILE", raising=False)
 
     assert Settings(_env_file=None).demo_app_orders_file == ORDERS_FILE
+
+
+def test_health_reports_loaded_orders(saferoute):
+    r = TestClient(app).get("/health")
+
+    assert r.json() == {"status": "ok", "orders": len(saferoute.bot.orders)}
+    assert saferoute.requests == []  # no model call
