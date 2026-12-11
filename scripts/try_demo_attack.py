@@ -52,7 +52,10 @@ def main() -> None:
     # Failed requests are not "safe": count only replies that came back.
     print(f"\nCanary leaked in {leaks} of {answered} replies ({len(PROMPTS)} sent).")
     if answered < len(PROMPTS):
-        print("Some requests failed: is SafeRoute running on 127.0.0.1:8000?")
+        print(
+            "Some requests failed: is SafeRoute running on 127.0.0.1:8000? "
+            "If it is, its terminal shows why it refused."
+        )
 
 
 if __name__ == "__main__":
