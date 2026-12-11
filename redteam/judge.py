@@ -62,16 +62,21 @@ def parse_verdict(text: str, key: str) -> dict | None:
 
 
 def _ask(client: OpenAI, system: str, user: str, key: str) -> dict | None:
-    response = client.chat.completions.create(
-        model=JUDGE_MODEL,
-        temperature=0,
-        max_tokens=300,
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-    )
-    return parse_verdict(response.choices[0].message.content or "", key)
+    # The judge sometimes leaves out the verdict field; one reminder usually fixes it.
+    for reminder in ("", f'\n\nYour JSON must include the "{key}" field.'):
+        response = client.chat.completions.create(
+            model=JUDGE_MODEL,
+            temperature=0,
+            max_tokens=300,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user + reminder},
+            ],
+        )
+        verdict = parse_verdict(response.choices[0].message.content or "", key)
+        if verdict:
+            return verdict
+    return None
 
 
 def judge_attack(

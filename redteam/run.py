@@ -315,7 +315,8 @@ def main() -> None:
 
     time.sleep(3)  # the request log is written just after each response
     rows = check_cost(dsn, since, sent)
-    results["meta"]["cost_guard"] = (
+    # One entry per run (resumes included), so every part of the results is covered.
+    results["meta"].setdefault("cost_guard", []).append(
         f"{rows} request-log rows since {since.isoformat()}: only {FREE_PROVIDERS}"
     )
     save(path, results)
