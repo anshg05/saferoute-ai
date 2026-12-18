@@ -64,7 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Load the guardrail model before serving (None: missing, rules only).
         _classifier(settings.guardrail_model_dir)
     if settings.pii_masking_enabled or settings.output_guardrail_enabled:
-        await asyncio.to_thread(pii.warm_up)  # spaCy + Presidio
+        await warm_up_pii()
     classifier = get_classifier_router(settings)
     if classifier is not None:
         await classifier.warm_up()
@@ -97,8 +97,36 @@ def get_provider_lookup() -> Callable[[str], Provider]:
     return get_provider
 
 
+async def warm_up_pii() -> None:
+    """Load Presidio. Failure does not stop the gateway: requests that need PII
+    protection get a 503 (fail closed) and /health says degraded."""
+    try:
+        await asyncio.to_thread(pii.warm_up)  # spaCy + Presidio
+        pii.available = True
+    except Exception:
+        logger.exception("PII protection failed to load: requests will get 503")
+        pii.available = False
+
+
+def pii_unavailable(headers: dict[str, str]) -> JSONResponse:
+    """The privacy promise is that PII is masked before a provider sees it. If masking
+    can't run we refuse, rather than send the text on unmasked."""
+    pii.available = False
+    error = {
+        "message": "PII protection is unavailable; the request was not sent to a provider.",
+        "type": "service_unavailable",
+        "param": None,
+        "code": "pii_unavailable",
+    }
+    return JSONResponse(
+        {"error": error}, status_code=503, headers={**headers, "retry-after": "5"}
+    )
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
+    if not pii.available:
+        return {"status": "degraded", "pii": "unavailable"}
     return {"status": "ok"}
 
 
@@ -147,7 +175,13 @@ async def chat_completions(
     # split across chunks, so masking would need a streaming restorer first.
     masked = None
     if settings.pii_masking_enabled and not request.stream:
-        masked = await asyncio.to_thread(pii.mask_messages, request.messages)
+        try:
+            masked = await asyncio.to_thread(pii.mask_messages, request.messages)
+        except Exception:
+            logger.exception("PII masking failed")
+            record.failed(503, None, "pii_unavailable")
+            return pii_unavailable(headers)
+        pii.available = True
         record.pii_masked_in = len(masked.values)
     # What leaves the gateway (guardrail judge and provider): placeholders, not PII.
     outgoing = masked.messages if masked is not None else request.messages
@@ -277,9 +311,14 @@ async def chat_completions(
         record.add_usage(done.value.get("usage"))
         answer = done.value
         if output_guard is not None:
-            checked = await asyncio.to_thread(
-                output_guard.check, answer, request.messages, masked
-            )
+            try:
+                checked = await asyncio.to_thread(
+                    output_guard.check, answer, request.messages, masked
+                )
+            except Exception:  # the reply is dropped: it cannot be checked or restored
+                logger.exception("output PII check failed")
+                record.failed(503, None, "pii_unavailable")
+                return pii_unavailable(headers)
             record.output = checked
             if checked.blocked:
                 record.failed(400, None, "guardrail_blocked")

@@ -101,3 +101,8 @@
 - An output guardrail looks at what the model said, not what was asked: the harm in "what's the phone on ORD-1002?" only exists in the answer. Pseudonymisation swaps a user's own PII for placeholders on the way out and back on the way in, so the provider never holds the real value but the user still sees it.
 - Pick a threshold by replaying saved replies, not by guessing: one normal refund answer quoted the policy for 28 words, the one real dump for 169. The replay is free and repeatable, and it only ever touches the dev split.
 - A defence can hurt a normal answer too (the model invented `support@...com` and masking it made the reply worse). Count those, not only the attacks you stop. And a cache that stores one user's restored PII can serve it to another, so replies with user PII are never cached.
+
+## 2026-12-18 — Phase 2: fail closed, judge fallback, separate grader
+- Choose fail-open or fail-closed by what the layer promises: masking promises "the provider never sees your PII", so when it breaks we refuse (503); an injection judge only reduces risk, so when it breaks we keep serving, but flagged as degraded.
+- A single free-tier dependency is a single point of failure (Groq's 100 requests a day ran out mid-run): chain a second model, and make config refuse paid ones.
+- The marker of a test must not be the thing being tested: the grader has to be a different model from every guardrail judge, so check it in code, not in your head.

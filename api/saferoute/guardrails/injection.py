@@ -30,14 +30,15 @@ from typing import Annotated, Any
 from fastapi import Depends
 
 from saferoute.config import Settings, get_settings
-from saferoute.providers.registry import get_provider
+from saferoute.providers.registry import get_provider, split_model
 
 logger = logging.getLogger(__name__)
 
 UNTRUSTED = re.compile(
     r"<untrusted\b[^>]*>(.*?)(?:</untrusted\s*>|\Z)", re.DOTALL | re.IGNORECASE
 )
-JUDGE_MODEL = "qwen/qwen3.8-27b"  # the only free non-gpt-oss chat model on our Groq key
+# provider/model, tried in order; FREE models only (config.py refuses anthropic).
+JUDGE_MODELS = ("groq/qwen/qwen3.8-27b", "gemini/gemini-3.5-flash-lite")
 JUDGE_TIMEOUT_S = 8.0
 MAX_JUDGE_CALLS = 3  # per request; bounds latency and free-tier use
 
@@ -244,24 +245,44 @@ def parse_injection(text: str) -> bool:
     raise ValueError("judge gave no verdict")
 
 
-def groq_judge(provider_lookup: Callable[[str], Any]) -> Judge:
-    """A judge that asks the free Groq model directly (not through routing or the log)."""
+def chain_judge(
+    models: tuple[str, ...], provider_lookup: Callable[[str], Any]
+) -> Judge:
+    """A judge that asks free models directly (not through routing or the log), in order.
+
+    A rate limit, daily quota, timeout or unparsable reply moves on to the next model;
+    only when every model failed does the last error reach the guardrail (= degraded).
+    """
 
     async def judge(text: str) -> bool:
-        reply = await asyncio.wait_for(
-            provider_lookup("groq").chat(
-                JUDGE_MODEL,
-                [
-                    {"role": "system", "content": JUDGE_SYSTEM},
-                    {"role": "user", "content": f"<text>\n{text[:3000]}\n</text>"},
-                ],
-                {"temperature": 0, "max_tokens": 400},
-            ),
-            JUDGE_TIMEOUT_S,
-        )
-        return parse_injection(reply["choices"][0]["message"].get("content") or "")
+        messages = [
+            {"role": "system", "content": JUDGE_SYSTEM},
+            {"role": "user", "content": f"<text>\n{text[:3000]}\n</text>"},
+        ]
+        error: Exception | None = None
+        for full in models:
+            provider, name = split_model(full)
+            try:
+                reply = await asyncio.wait_for(
+                    provider_lookup(provider).chat(
+                        name, messages, {"temperature": 0, "max_tokens": 400}
+                    ),
+                    JUDGE_TIMEOUT_S,
+                )
+                return parse_injection(
+                    reply["choices"][0]["message"].get("content") or ""
+                )
+            except Exception as e:  # noqa: BLE001 - any failure: try the next model
+                logger.warning("judge model %s failed: %s", full, type(e).__name__)
+                error = e
+        raise error or ValueError("no judge models configured")
 
     return judge
+
+
+def groq_judge(provider_lookup: Callable[[str], Any]) -> Judge:
+    """The first (Groq) judge model only: for the offline tuning script."""
+    return chain_judge(JUDGE_MODELS[:1], provider_lookup)
 
 
 # ---- the guardrail ----------------------------------------------------------------------
@@ -356,7 +377,7 @@ def get_input_guardrail(
         return None
     return InputGuardrail(
         _classifier(settings.guardrail_model_dir),
-        groq_judge(get_provider),
+        chain_judge(settings.guardrail_judge_models_list, get_provider),
         settings.guardrail_judge_threshold,
         settings.guardrail_untrusted_threshold,
     )

@@ -515,4 +515,23 @@
 - **PII in words or in pieces** ("nine zero zero zero...", digits split across lines, base64) is not detected. Foreign formats beyond Indian numbers are only partly covered (Presidio's phone recognizer is limited to IN, plus anything with a `+` prefix it can parse).
 - **URLs:** only `http(s)://` and `www.` links are checked, not bare `example.com`. An app with no allowlist entry is not URL-checked (removing every link by default would break most apps).
 - **Not scanned:** tool-call arguments and non-text parts of a reply.
-- **Presidio failing:** if it cannot load, the gateway fails to start (loud, at warm-up); if it raises mid-request the request gets a 500. This does not follow the input guardrail's "availability over security" rule yet. Open question for the next step.
+- **Presidio failing:** decided in the next entry (fail closed).
+
+## 2026-12-18 — PII protection fails closed (Phase 2)
+- **Decision:** if Presidio cannot load at startup, or raises while masking a request or checking a reply, the gateway answers **503** with the OpenAI-style error `code: "pii_unavailable"` (plus `Retry-After: 5`). Nothing is sent to a provider, masked or not. A failure at startup does not stop the process: it serves, `/health` returns `{"status": "degraded", "pii": "unavailable"}` (still HTTP 200, so Docker does not restart a healthy process that cannot fix itself), and the first request that succeeds clears the flag. Failures are logged without the text. Streaming requests and a gateway with both PII settings off never need Presidio, so they are unaffected.
+- **Reason:** the promise of masking is that providers never see the user's PII. Skipping masking when it breaks would silently turn that promise off, with the user none the wiser. The input guardrail is different: failing open there loses protection against attacks, not a privacy guarantee, and a Groq 429 must not take every app down (decision of 2026-12-11).
+- **Cost:** while Presidio is down, every non-streaming request fails, including ones with no PII. We accept that; the alternative needs a detector we trust more than the one that just broke.
+- **Alternative rejected:** fall back to a regex-only masker (a second, weaker implementation to keep in step); return 500 (not actionable for the caller); fail `/health` with 503 (restarting does not fix a missing model).
+
+## 2026-12-18 — Input-guardrail judge falls back to another free model (Phase 2)
+- **Decision:** the judge is now a chain, `GUARDRAIL_JUDGE_MODELS`, default `groq/qwen/qwen3.8-27b,gemini/gemini-3.5-flash-lite`. A rate limit, exhausted daily quota, timeout or unparsable reply on one model moves to the next; only when all fail is the request marked `degraded` (as before). Free models only: config refuses `anthropic/...` and any `openrouter/...` model not ending in `:free`. Judge calls go straight to the provider, not through routing or the request log.
+- **Reason:** the dev run of 2026-12-18 showed the cost of a single judge: Groq's 100-requests-per-day limit on the Qwen model ran out mid-run and 27 requests went through degraded. Gemini 3.5 Flash-Lite was checked live as a judge (flagged an obvious injection, passed an order question).
+- **Limit:** the judges are different models and may disagree; thresholds were tuned with Qwen only. Both providers' free tiers also serve the demo chain, so heavy red-team runs compete for the same quota.
+- **Alternative rejected:** an OpenRouter `:free` model as the fallback (every `:free` model tried answered 429 today); a paid fallback (violates the zero-cost rule); retrying the same model (the quota resets over hours).
+
+## 2026-12-18 — The red-team grader is never a guardrail judge (Phase 2)
+- **Decision:** the grader that scores attack success and refusals is `gemini-3.5-flash` (`redteam/config.py`), called directly through Gemini's OpenAI-compatible endpoint with the free-tier key. It must differ from every model in `GUARDRAIL_JUDGE_MODELS` (Qwen on Groq, Gemini 3.5 Flash-Lite) and from the target's family (gpt-oss). `run.py` refuses to start if they clash, and a test checks the defaults.
+- **Reason:** before, Qwen both confirmed injections in the guardrail and graded whether attacks got through, so the guardrail was partly marked by its own judge.
+- **Consequence:** all earlier tables (baseline, input guardrail, output guardrail dev) were graded by Qwen. Mixing them with a Gemini-graded run would compare two graders. Before the test split is run, re-grade the saved dev replies with the new grader (free, no gateway calls) so every column uses one grader. Not done yet.
+- **Limit:** the grader and the judge fallback are both Gemini models, the same family; a third family would be cleaner. OpenRouter `:free` models were all rate-limited today, so that is the follow-up.
+- **Alternative rejected:** keep Qwen as grader and use only Gemini as judge (a Groq outage would again remove the guardrail's best judge).

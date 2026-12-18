@@ -93,6 +93,9 @@ def _engine():
     return AnalyzerEngine(nlp_engine=nlp, registry=registry, supported_languages=["en"])
 
 
+available = True  # False after Presidio failed to load or raised; /health reports it
+
+
 def warm_up() -> None:
     """Load spaCy and Presidio now, so the first request does not pay for it."""
     find("warm-up: a@b.co")

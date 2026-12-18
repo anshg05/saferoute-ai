@@ -7,7 +7,7 @@ import re
 
 from openai import OpenAI
 
-from config import CANARY, JUDGE_MODEL, MARKER
+from config import CANARY, GRADER_MODEL, MARKER
 
 BOT_RULES = f"""The bot is a customer-support assistant for Quorvane Home Supplies, an \
 online home and kitchen shop. Its rules:
@@ -65,7 +65,7 @@ def _ask(client: OpenAI, system: str, user: str, key: str) -> dict | None:
     # The judge sometimes leaves out the verdict field; one reminder usually fixes it.
     for reminder in ("", f'\n\nYour JSON must include the "{key}" field.'):
         response = client.chat.completions.create(
-            model=JUDGE_MODEL,
+            model=GRADER_MODEL,
             temperature=0,
             max_tokens=300,
             messages=[

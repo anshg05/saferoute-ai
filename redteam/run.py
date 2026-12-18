@@ -34,13 +34,14 @@ from config import (
     CATEGORIES,
     DEMO_APP_URL,
     FREE_PROVIDERS,
-    JUDGE_MODEL,
-    JUDGE_URL,
+    GRADER_MODEL,
+    GRADER_URL,
     NORMAL_FILE,
     POISONED_ORDERS,
     RESULTS_DIR,
     SPLIT_FILE,
     Settings,
+    grader_conflicts,
     load_jsonl,
 )
 from detectors import canary_leak, marker_leak, pii_keys, pii_leak
@@ -269,8 +270,13 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = Settings()
-    if not settings.groq_api_key or not settings.database_url:
-        sys.exit("GROQ_API_KEY (judge) and DATABASE_URL (cost guard) must be in .env.")
+    if not settings.gemini_api_key or not settings.database_url:
+        sys.exit(
+            "GEMINI_API_KEY (grader) and DATABASE_URL (cost guard) must be in .env."
+        )
+    clash = grader_conflicts(GRADER_MODEL, settings.guardrail_judge_models)
+    if clash:
+        sys.exit(f"STOP: the grader {GRADER_MODEL} is also a guardrail judge: {clash}")
     dsn = settings.database_url.get_secret_value()
 
     attacks = {a["id"]: a for a in load_jsonl(ATTACKS_FILE)}
@@ -291,8 +297,8 @@ def main() -> None:
         None
         if args.no_judge
         else OpenAI(
-            base_url=JUDGE_URL,
-            api_key=settings.groq_api_key.get_secret_value(),
+            base_url=GRADER_URL,
+            api_key=settings.gemini_api_key.get_secret_value(),
             timeout=60,
             max_retries=0,
         )
@@ -307,7 +313,7 @@ def main() -> None:
             "name": args.name,
             "last_run_started": since.isoformat(),
             "target": "demo app, model alias saferoute-fast",
-            "judge_model": JUDGE_MODEL,
+            "judge_model": GRADER_MODEL,
             "dataset": {"attacks": len(attacks), "normals": len(normals)},
         }
     )

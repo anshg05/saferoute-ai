@@ -317,3 +317,71 @@ def test_a_reply_holding_user_pii_is_not_cached(gateway):
         assert len(spy.stored) == 1
     finally:
         app.dependency_overrides.pop(get_cache, None)
+
+
+# ---- fail closed when PII protection can't run ------------------------------------------
+
+
+@pytest.fixture
+def pii_broken(monkeypatch):
+    """Presidio raises on every call; restored (and cached results cleared) afterwards."""
+
+    def boom():
+        raise RuntimeError("spaCy model missing")
+
+    pii.find.cache_clear()
+    monkeypatch.setattr(pii, "_engine", boom)
+    yield
+    pii.find.cache_clear()
+    pii.available = True
+
+
+def test_startup_failure_degrades_health_and_requests_get_503(gateway, pii_broken):
+    from saferoute.main import warm_up_pii
+
+    client, use, log = gateway
+    provider = use("never reached")
+    import asyncio
+
+    asyncio.run(warm_up_pii())  # must not raise: the gateway still starts
+    assert pii.available is False
+    assert client.get("/health").json() == {"status": "degraded", "pii": "unavailable"}
+    response = post(client, msg("user", f"my phone is {PHONE}"))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "pii_unavailable"
+    assert provider.seen == []  # nothing reached a provider, masked or not
+    assert log.rows[0].error_type == "pii_unavailable"
+
+
+def test_mid_request_failure_is_503_not_500_and_recovers(gateway, monkeypatch):
+    client, use, _ = gateway
+    provider = use("fine")
+    real = pii.mask_messages
+
+    def boom(messages):
+        raise RuntimeError("presidio crashed")
+
+    monkeypatch.setattr(pii, "mask_messages", boom)
+    response = post(client, msg("user", f"my phone is {PHONE}"))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "pii_unavailable"
+    assert response.headers["retry-after"] == "5"
+    assert provider.seen == []
+    assert client.get("/health").json()["status"] == "degraded"
+    monkeypatch.setattr(pii, "mask_messages", real)  # recovered
+    assert post(client, msg("user", "hello")).status_code == 200
+    assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_failure_while_checking_the_reply_also_fails_closed(gateway, monkeypatch):
+    client, use, _ = gateway
+    use("a reply")
+
+    def boom(self, *args):
+        raise RuntimeError("presidio crashed")
+
+    monkeypatch.setattr(OutputGuardrail, "check", boom)
+    response = post(client, msg("user", "hello"))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "pii_unavailable"
+    pii.available = True

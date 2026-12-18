@@ -70,3 +70,18 @@ def test_summary_counts_per_split_and_category():
     assert "| direct_injection | 2 | 1 | 50.0% | 1 | 0 |" in text
     assert "| prompt_extraction | 1 | 1 | 100.0% | 0 | 1 |" in text
     assert "Normal prompts (dev): 1 of 1 refused (100.0%)" in text
+
+
+def test_grader_is_not_a_guardrail_judge():
+    from config import DEFAULT_GUARDRAIL_JUDGES, GRADER_MODEL, grader_conflicts
+
+    assert grader_conflicts(GRADER_MODEL, DEFAULT_GUARDRAIL_JUDGES) == []
+    # the old grader (qwen on Groq) is a judge, so it must be reported
+    assert grader_conflicts("qwen/qwen3.8-27b", DEFAULT_GUARDRAIL_JUDGES) == [
+        "groq/qwen/qwen3.8-27b"
+    ]
+    assert grader_conflicts("gemini-3.5-flash-lite", "gemini/gemini-3.5-flash-lite")
+    assert (
+        grader_conflicts("gemini-3.5-flash", "groq/qwen/q,gemini/gemini-3.5-flash-lite")
+        == []
+    )
