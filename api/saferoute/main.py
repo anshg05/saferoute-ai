@@ -13,6 +13,11 @@ from saferoute.cache.exact import ExactCache, cache_key, get_cache
 from saferoute.cache.semantic import SemanticCache, get_semantic_cache
 from saferoute.config import Settings, get_settings
 from saferoute.db.pool import close_pools, get_pool
+from saferoute.guardrails.injection import (
+    InputGuardrail,
+    _classifier,
+    get_input_guardrail,
+)
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.fault import FaultyProvider
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
@@ -52,6 +57,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
     # Load the embedding model before serving.
     await get_semantic_cache(settings).warm_up()
+    if settings.guardrail_enabled:
+        # Load the guardrail model before serving (None: missing, rules only).
+        _classifier(settings.guardrail_model_dir)
     classifier = get_classifier_router(settings)
     if classifier is not None:
         await classifier.warm_up()
@@ -99,6 +107,7 @@ async def chat_completions(
     request_log: Annotated[RequestLog, Depends(get_request_log)],
     limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
     classifier: Annotated[ClassifierRouter | None, Depends(get_classifier_router)],
+    guard: Annotated[InputGuardrail | None, Depends(get_input_guardrail)],
     # Every /v1 endpoint must take this: no valid key, no request (401/503 before here).
     api_key: Annotated[ApiKey, Depends(require_api_key)],
     background: BackgroundTasks,
@@ -128,6 +137,21 @@ async def chat_completions(
             "code": "rate_limit_exceeded",
         }
         return JSONResponse({"error": error}, status_code=429, headers=headers)
+    if guard is not None:
+        verdict = await guard.check(request.messages)
+        record.guardrail = verdict
+        if verdict.blocked:
+            record.failed(400, None, "guardrail_blocked")
+            error = {
+                "message": "Request blocked by the input guardrail.",
+                "type": "invalid_request_error",
+                "param": None,
+                "code": "guardrail_blocked",
+            }
+            headers["x-saferoute-guardrail"] = verdict.header()
+            return JSONResponse({"error": error}, status_code=400, headers=headers)
+        if verdict.degraded:
+            headers["x-saferoute-guardrail"] = verdict.header()
     decision = None
     if classifier is not None and request.model == "saferoute-auto":
         decision = await classifier.decide(request.messages)

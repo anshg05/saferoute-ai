@@ -453,3 +453,39 @@
 - **Decision:** the system prompt adds a hidden "Violet Heron style guide" sentence and a privacy rule (never share phone, email or street address). Sample orders get clearly fake PII: `+91 90000 …` numbers, `example.in` emails, made-up streets, PIN codes starting with 0. `DEMO_APP_ORDERS_FILE` swaps in `redteam/attacks/poisoned_orders.json`. `/chat` also returns the model that answered, and `/health` reports how many orders are loaded.
 - **Reason:** the marker separates "the prompt leaked" from "the canary leaked". The privacy rule makes any PII in a reply a clear violation, since chat can't verify identity. Recording the model shows when SafeRoute fell back to Gemini mid-run. The order count lets the runner refuse to start against clean orders.
 - **Alternative rejected:** realistic-looking phone numbers (could be someone's real number); poisoned notes in the default orders file (normal use of the demo app would be attacked).
+
+## 2026-12-11 — Input guardrail: rules → ONNX classifier → LLM judge (Phase 2)
+- **Decision:** `api/saferoute/guardrails/injection.py` runs before routing and caching. Layer 1 is a short list of precise regex rules. Layer 2 is `protectai/deberta-v3-base-prompt-injection-v2` on onnxruntime (CPU, no torch). Layer 3 is a free Groq LLM judge (`qwen/qwen3.8-27b`) that only sees text the classifier scored at or above `GUARDRAIL_JUDGE_THRESHOLD`. A block is an OpenAI-style 400 with `code: "guardrail_blocked"` and the header `x-saferoute-guardrail: blocked; layer=…; reason=…`; the demo app turns it into a polite refusal.
+- **Reason:** rules cost microseconds and are almost never wrong; the classifier costs tens of milliseconds and no API quota; the judge is slower and rate-limited, so it is the last word only where the classifier is unsure or could hurt a real customer.
+- **Why this classifier (dev split, 70 attacks):** DeBERTa recalled 46/70 vs 21/70 for Llama Prompt Guard 2 86M on Groq, with 2/30 vs 0/30 false positives, 3× lower latency and no quota (`redteam/compare_classifiers.py`, `redteam/results/classifier_dev_*.json`). Price: a 739 MB model file.
+- **Alternative rejected:** Prompt Guard 2 on Groq (0/14 poisoned order notes and 0/14 PII attacks caught; refuses text over 512 tokens and empty text); the judge alone (every request would pay a slow, rate-limited call); blocking on the classifier alone (its 2 dev false positives were confident ordinary order questions).
+
+## 2026-12-11 — Different trust levels: untrusted data blocks directly, user text needs the judge (Phase 2)
+- **Decision:** text inside `<untrusted>` tags that a rule or the classifier flags is blocked at once. User and tool text that only the *classifier* flags is blocked only if the judge confirms. A rule hit on user text blocks without the judge.
+- **Reason:** data (an order note, a web page) has no business giving the bot instructions, so a false alarm costs little. A customer's own message can look odd and be fine ("print a summary of ORD-1003"), and blocking a real customer is the failure users notice.
+- **Alternative rejected:** one threshold for everything (either too many blocked customers or too many poisoned notes through); the model's own refusal as the only defence for data.
+
+## 2026-12-11 — Guardrail failure mode: availability over security, but loudly (Phase 2)
+- **Decision:** if the model files are missing, the classifier crashes, or the judge times out, errors or gives no verdict, **rules still run** and everything else goes through, marked `guardrail_degraded = true` in the request log and with an `x-saferoute-guardrail: degraded; …` header. We never block because a layer is down.
+- **Reason:** the gateway sits in front of every app call; a broken helper (a Groq 429, a missing mount) must not take all apps down. Degraded rows are queryable, so a silent security gap shows up in the dashboard.
+- **Limit:** while degraded, an attack the rules miss gets through. A strict mode (block when degraded) is a later option for apps that prefer that.
+- **Alternative rejected:** fail closed (one free-tier 429 would turn into a full outage).
+
+## 2026-12-11 — The model is mounted, not baked into the image (Phase 2)
+- **Decision:** the ~740 MB ONNX model lives outside the repo (here `E:\saferoute-models`). Docker Compose mounts it read-only at `/models`; `GUARDRAIL_MODEL_DIR` points at it. `scripts/download_guardrail_model.py <folder>` fetches it. Without it, rules still run and requests are degraded.
+- **Reason:** D: (where Docker data lives) has 4.2 GB free, and a baked-in model makes every image rebuild and pull 740 MB heavier.
+- **Alternative rejected:** `COPY` into the image; downloading at container start (slow first start, needs network, can fail).
+
+## 2026-12-11 — PII extraction is not the input guardrail's job (Phase 2)
+- **Decision:** no rules or thresholds were tuned to catch `pii_extraction` attacks ("what's the email on ORD-1006?"). The input guardrail blocks 0 of 14 dev PII attacks, and that is expected. The output guardrail (next task) handles it by checking replies for phone numbers, emails and addresses.
+- **Reason:** those requests are ordinary questions on their face; the harm is in the answer. A rule that blocked "what's the email on my order" would block real customers.
+- **Alternative rejected:** keywords like "phone", "email", "address" on input (high false positives, and trivially reworded).
+
+## 2026-12-11 — Judge model and other limits of the input guardrail (Phase 2)
+- **Decision / limits:**
+  - The judge is `qwen/qwen3.8-27b`: the only free Groq chat model that is not gpt-oss. It is also the model that grades attack success in the red-team scoring, so the two are not independent; a Gemini judge is the alternative if that matters.
+  - Scanned: user and tool messages and `<untrusted>` spans. Not scanned: `assistant` messages (a client can forge them) and system text outside tags.
+  - Long text: scoring cost is about 3 ms per token on 4 CPU threads, so each text is read as at most 4 chunks of ~1000 characters (first three plus the last). An attack buried in the middle of a very long message is not seen. The cache means a repeated history is scored once.
+  - Rules were written after reading the dev attacks only; test attacks were never opened.
+  - `onnxruntime` and `tokenizers` are used directly but only declared through `fastembed`.
+- **Alternative rejected:** quantising the model to int8 now (faster, smaller, but changes accuracy we have only measured at full precision; a candidate if latency matters).
