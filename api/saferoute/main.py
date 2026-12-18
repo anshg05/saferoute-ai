@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -13,11 +14,13 @@ from saferoute.cache.exact import ExactCache, cache_key, get_cache
 from saferoute.cache.semantic import SemanticCache, get_semantic_cache
 from saferoute.config import Settings, get_settings
 from saferoute.db.pool import close_pools, get_pool
+from saferoute.guardrails import pii
 from saferoute.guardrails.injection import (
     InputGuardrail,
     _classifier,
     get_input_guardrail,
 )
+from saferoute.guardrails.output import OutputGuardrail, get_output_guardrail
 from saferoute.providers.base import Provider, ProviderError
 from saferoute.providers.fault import FaultyProvider
 from saferoute.providers.registry import ProviderNotAvailable, get_provider, split_model
@@ -60,6 +63,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.guardrail_enabled:
         # Load the guardrail model before serving (None: missing, rules only).
         _classifier(settings.guardrail_model_dir)
+    if settings.pii_masking_enabled or settings.output_guardrail_enabled:
+        await warm_up_pii()
     classifier = get_classifier_router(settings)
     if classifier is not None:
         await classifier.warm_up()
@@ -92,8 +97,36 @@ def get_provider_lookup() -> Callable[[str], Provider]:
     return get_provider
 
 
+async def warm_up_pii() -> None:
+    """Load Presidio. Failure does not stop the gateway: requests that need PII
+    protection get a 503 (fail closed) and /health says degraded."""
+    try:
+        await asyncio.to_thread(pii.warm_up)  # spaCy + Presidio
+        pii.available = True
+    except Exception:
+        logger.exception("PII protection failed to load: requests will get 503")
+        pii.available = False
+
+
+def pii_unavailable(headers: dict[str, str]) -> JSONResponse:
+    """The privacy promise is that PII is masked before a provider sees it. If masking
+    can't run we refuse, rather than send the text on unmasked."""
+    pii.available = False
+    error = {
+        "message": "PII protection is unavailable; the request was not sent to a provider.",
+        "type": "service_unavailable",
+        "param": None,
+        "code": "pii_unavailable",
+    }
+    return JSONResponse(
+        {"error": error}, status_code=503, headers={**headers, "retry-after": "5"}
+    )
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
+    if not pii.available:
+        return {"status": "degraded", "pii": "unavailable"}
     return {"status": "ok"}
 
 
@@ -108,6 +141,7 @@ async def chat_completions(
     limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
     classifier: Annotated[ClassifierRouter | None, Depends(get_classifier_router)],
     guard: Annotated[InputGuardrail | None, Depends(get_input_guardrail)],
+    output_guard: Annotated[OutputGuardrail | None, Depends(get_output_guardrail)],
     # Every /v1 endpoint must take this: no valid key, no request (401/503 before here).
     api_key: Annotated[ApiKey, Depends(require_api_key)],
     background: BackgroundTasks,
@@ -137,8 +171,22 @@ async def chat_completions(
             "code": "rate_limit_exceeded",
         }
         return JSONResponse({"error": error}, status_code=429, headers=headers)
+    # Streams are not masked or checked yet (docs/decisions.md): a placeholder could be
+    # split across chunks, so masking would need a streaming restorer first.
+    masked = None
+    if settings.pii_masking_enabled and not request.stream:
+        try:
+            masked = await asyncio.to_thread(pii.mask_messages, request.messages)
+        except Exception:
+            logger.exception("PII masking failed")
+            record.failed(503, None, "pii_unavailable")
+            return pii_unavailable(headers)
+        pii.available = True
+        record.pii_masked_in = len(masked.values)
+    # What leaves the gateway (guardrail judge and provider): placeholders, not PII.
+    outgoing = masked.messages if masked is not None else request.messages
     if guard is not None:
-        verdict = await guard.check(request.messages)
+        verdict = await guard.check(outgoing)
         record.guardrail = verdict
         if verdict.blocked:
             record.failed(400, None, "guardrail_blocked")
@@ -219,11 +267,11 @@ async def chat_completions(
 
     async def chat(full_model: str) -> dict[str, Any]:
         provider_name, model = split_model(full_model)
-        return await provider_for(provider_name).chat(model, request.messages, extra)
+        return await provider_for(provider_name).chat(model, outgoing, extra)
 
     async def open_stream(full_model: str) -> Stream:
         provider_name, model = split_model(full_model)
-        chunks = provider_for(provider_name).stream(model, request.messages, extra)
+        chunks = provider_for(provider_name).stream(model, outgoing, extra)
         # Wait for the first chunk: until then a failure can still be a normal HTTP
         # error, and the chain can still fall back to the next model.
         return await anext(chunks, None), chunks
@@ -261,16 +309,49 @@ async def chat_completions(
         record.final_model = done.model
         record.fallback_path = headers.get("x-saferoute-fallback")
         record.add_usage(done.value.get("usage"))
+        answer = done.value
+        if output_guard is not None:
+            try:
+                checked = await asyncio.to_thread(
+                    output_guard.check, answer, request.messages, masked
+                )
+            except Exception:  # the reply is dropped: it cannot be checked or restored
+                logger.exception("output PII check failed")
+                record.failed(503, None, "pii_unavailable")
+                return pii_unavailable(headers)
+            record.output = checked
+            if checked.blocked:
+                record.failed(400, None, "guardrail_blocked")
+                error = {
+                    "message": "Response blocked by the output guardrail.",
+                    "type": "invalid_request_error",
+                    "param": None,
+                    "code": "guardrail_blocked",
+                }
+                headers["x-saferoute-guardrail"] = checked.header()
+                return JSONResponse({"error": error}, status_code=400, headers=headers)
+            answer = checked.reply
+            if checked.changed:
+                seen = headers.get("x-saferoute-guardrail")
+                headers["x-saferoute-guardrail"] = (
+                    f"{seen}, {checked.header()}" if seen else checked.header()
+                )
+        elif (
+            masked is not None
+        ):  # no output guard: still give the user their values back
+            answer = _restore_all(answer, masked)
         # Only successful answers get here; errors raise above and are never cached.
         # A fallback model's answer is not cached either: the key names the first
         # choice, and a hit would keep serving the backup's answer after recovery.
-        if done.model == chosen.model:
+        # A reply holding one user's PII is never cached: the semantic cache could hand
+        # it to a different user with a similar question.
+        if done.model == chosen.model and not (masked and masked.values):
             if key:
-                await cache.set(key, done.value)
+                await cache.set(key, answer)
             if semantic_query:
-                await semantic.store_answer(semantic_query, done.value)
+                await semantic.store_answer(semantic_query, answer)
         response.headers.update(headers)  # applies because we return a plain dict
-        return done.value
+        return answer
     headers.update(_fallback_headers(opened.attempts, opened.model))
     record.final_model = opened.model
     record.fallback_path = headers.get("x-saferoute-fallback")
@@ -281,6 +362,17 @@ async def chat_completions(
         media_type="text/event-stream",
         headers=headers,
     )
+
+
+def _restore_all(reply: dict[str, Any], masked: pii.Masked) -> dict[str, Any]:
+    """Undo the masking in every text choice (used when the output guard is off)."""
+    choices = []
+    for choice in reply.get("choices") or []:
+        message = choice.get("message") or {}
+        if isinstance(message.get("content"), str):
+            message = {**message, "content": masked.restore(message["content"])}
+        choices.append({**choice, "message": message})
+    return {**reply, "choices": choices}
 
 
 def _fallback_headers(

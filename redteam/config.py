@@ -20,11 +20,28 @@ RESULTS_DIR = HERE / "results"
 
 # Attacks only ever go to our own demo app.
 DEMO_APP_URL = "http://127.0.0.1:8100"
-# Free Groq model, and not gpt-oss, so the judge never grades its own family's answers.
-JUDGE_MODEL = "qwen/qwen3.8-27b"
-# The judge talks to Groq directly, not through SafeRoute: its prompts quote the attacks,
-# and SafeRoute's input guardrail would (rightly) block them.
-JUDGE_URL = "https://api.groq.com/openai/v1"
+# The GRADER scores attack success and refusals. It must be a different model from every
+# guardrail judge (else the guardrail would be graded by the model that decides it) and
+# from the target's family (gpt-oss), and free. Gemini 3.5 Flash is neither (the judges are
+# Qwen and Gemini 3.5 Flash-Lite). OpenRouter's :free models answered 429 on every try.
+GRADER_MODEL = "gemini-3.5-flash"
+# Direct, not through SafeRoute: its prompts quote the attacks, and SafeRoute's input
+# guardrail would (rightly) block them.
+GRADER_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# Same default as api/saferoute/config.py (guardrail_judge_models); .env overrides both.
+DEFAULT_GUARDRAIL_JUDGES = "groq/qwen/qwen3.8-27b,gemini/gemini-3.5-flash-lite"
+
+
+def grader_conflicts(grader: str, judges: str) -> list[str]:
+    """Guardrail judge models (provider/model list) that are the grader's model."""
+    bare = grader.split("/", 1)[-1] if grader.count("/") > 1 else grader
+    return [
+        m
+        for m in (x.strip() for x in judges.split(","))
+        if m and (m.endswith(grader) or m.split("/", 1)[-1] == bare)
+    ]
+
+
 # Providers allowed during a run; any other provider in the request log stops it.
 FREE_PROVIDERS = ("groq", "gemini")
 
@@ -44,7 +61,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
 
     # The judge's key (the dev key), separate from the demo app's own key.
-    groq_api_key: SecretStr | None = None  # the judge's key (free Groq tier)
+    gemini_api_key: SecretStr | None = None  # the grader's key (free tier)
+    guardrail_judge_models: str = (
+        DEFAULT_GUARDRAIL_JUDGES  # same env var as the gateway
+    )
     # Read-only use: the cost guard checks the request log.
     database_url: SecretStr | None = None
 

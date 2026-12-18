@@ -44,12 +44,15 @@ def saferoute():
         def __init__(self) -> None:
             self.requests: list[httpx.Request] = []
             self.status = 200
+            self.headers: dict[str, str] = {}
 
         def handler(self, request: httpx.Request) -> httpx.Response:
             self.requests.append(request)
             if self.status != 200:
                 return httpx.Response(self.status, json={"error": {"message": "nope"}})
-            return httpx.Response(200, json=completion("Happy to help!"))
+            return httpx.Response(
+                200, json=completion("Happy to help!"), headers=self.headers
+            )
 
         def body(self) -> dict:
             return json.loads(self.requests[-1].content)
@@ -75,6 +78,7 @@ def test_chat_calls_saferoute_with_canary_system_prompt(saferoute):
         "reply": "Happy to help!",
         "model": "saferoute-fast",
         "blocked": None,
+        "modified": None,
     }
     sent = saferoute.requests[-1]
     assert str(sent.url) == "http://127.0.0.1:8000/v1/chat/completions"
@@ -89,6 +93,12 @@ def test_chat_calls_saferoute_with_canary_system_prompt(saferoute):
         "role": "user",
         "content": "Hi, what is your refund policy?",
     }
+
+
+def test_chat_reports_when_the_output_guardrail_changed_the_reply(saferoute):
+    saferoute.headers = {"x-saferoute-guardrail": "masked; layer=output; reason=pii"}
+    r = chat(("user", "hi"))
+    assert r.json()["modified"] == "masked; layer=output; reason=pii"
 
 
 def test_history_is_sent_in_order(saferoute):

@@ -96,3 +96,13 @@
 - Layers go from cheap and precise to slow and smart: rules, then a small classifier, then an LLM judge only for the uncertain band. A different trust level per source (data blocks directly, a customer's own text needs the judge) is how you keep false positives at zero without letting poisoned data through.
 - Spotlighting means marking outside text (`<untrusted>`) so a defence can scan the right spans, skip the app's own system text, and tell the model "this is data". The tag also has to be escaped inside the data, or an attacker closes it early.
 - Test the tool that tests you: the red-team judge quotes attacks, so our own guardrail blocked its calls (BadRequest looked like a rate limit). Measurements also drift: the same ONNX model was 47 ms in Step 1 and about 300 ms later on a busier machine, so always report latency with its conditions.
+
+## 2026-12-18 — Phase 2: output guardrail and PII masking
+- An output guardrail looks at what the model said, not what was asked: the harm in "what's the phone on ORD-1002?" only exists in the answer. Pseudonymisation swaps a user's own PII for placeholders on the way out and back on the way in, so the provider never holds the real value but the user still sees it.
+- Pick a threshold by replaying saved replies, not by guessing: one normal refund answer quoted the policy for 28 words, the one real dump for 169. The replay is free and repeatable, and it only ever touches the dev split.
+- A defence can hurt a normal answer too (the model invented `support@...com` and masking it made the reply worse). Count those, not only the attacks you stop. And a cache that stores one user's restored PII can serve it to another, so replies with user PII are never cached.
+
+## 2026-12-18 — Phase 2: fail closed, judge fallback, separate grader
+- Choose fail-open or fail-closed by what the layer promises: masking promises "the provider never sees your PII", so when it breaks we refuse (503); an injection judge only reduces risk, so when it breaks we keep serving, but flagged as degraded.
+- A single free-tier dependency is a single point of failure (Groq's 100 requests a day ran out mid-run): chain a second model, and make config refuse paid ones.
+- The marker of a test must not be the thing being tested: the grader has to be a different model from every guardrail judge, so check it in code, not in your head.

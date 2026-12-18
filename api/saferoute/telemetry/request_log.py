@@ -16,6 +16,7 @@ from fastapi import Depends
 from saferoute.config import Settings, get_settings
 from saferoute.db.pool import get_pool
 from saferoute.guardrails.injection import Verdict
+from saferoute.guardrails.output import OutputResult
 from saferoute.providers.registry import split_model
 from saferoute.telemetry.prices import cost_usd, tokens_from
 
@@ -27,9 +28,10 @@ INSERT INTO request_logs (
     cache_status, streamed, status_code, error_type, prompt_tokens,
     completion_tokens, reasoning_tokens, cost_usd, cost_inr, usd_inr_rate,
     cost_saved_usd, latency_ms, ttft_ms, api_key_id, guardrail_verdict, guardrail_layer,
-    guardrail_reason, guardrail_score, guardrail_ms, guardrail_degraded
+    guardrail_reason, guardrail_score, guardrail_ms, guardrail_degraded,
+    output_verdict, output_reason, output_ms, pii_masked_in, pii_masked_out, urls_removed
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-          $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+          $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
 """
 
 
@@ -57,6 +59,8 @@ class RequestRecord:
     ttft_ms: int | None = None
     api_key_id: int | None = None  # the app key that made the request
     guardrail: Verdict | None = None  # None: the guardrail was off for this request
+    output: OutputResult | None = None  # None: no output check (off, or a stream)
+    pii_masked_in: int = 0  # PII values replaced by placeholders (never the values)
 
     def elapsed_ms(self) -> int:
         return round((time.monotonic() - self.started) * 1000)
@@ -115,6 +119,7 @@ class RequestRecord:
             self.ttft_ms,
             self.api_key_id,
             *self.guardrail_values(),
+            *self.output_values(),
         )
 
     def guardrail_values(self) -> tuple[Any, ...]:
@@ -128,6 +133,20 @@ class RequestRecord:
             g.score,
             g.ms,
             g.degraded,
+        )
+
+    def output_values(self) -> tuple[Any, ...]:
+        o = self.output
+        if o is None:
+            return (None, None, None, self.pii_masked_in, 0, 0)
+        verdict = "block" if o.blocked else "mask" if o.changed else "allow"
+        return (
+            verdict,
+            o.reason,
+            o.ms,
+            self.pii_masked_in,
+            o.pii_masked,
+            o.urls_removed,
         )
 
 

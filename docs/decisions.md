@@ -489,3 +489,49 @@
   - Rules were written after reading the dev attacks only; test attacks were never opened.
   - `onnxruntime` and `tokenizers` are used directly but only declared through `fastembed`.
 - **Alternative rejected:** quantising the model to int8 now (faster, smaller, but changes accuracy we have only measured at full precision; a candidate if latency matters).
+
+## 2026-12-18 — Output guardrail: leak block, PII mask, link removal (Phase 2)
+- **Decision:** `api/saferoute/guardrails/output.py` checks every non-streaming reply after the provider answers and before it is cached or returned.
+  - **System-prompt leak -> block.** The app's system text outside `<untrusted>` tags is cut into 8-word shingles; a reply that copies at least `OUTPUT_LEAK_WORDS` (default 40) words in a row is blocked. Nothing in it is specific to our canary or marker. A block is the same OpenAI-style 400 `guardrail_blocked` as the input guardrail, with `x-saferoute-guardrail: blocked; layer=output; reason=system_prompt_leak`.
+  - **PII the user did not send -> masked** as `[phone removed]`, `[email removed]`, etc. Values the user typed (in any spelling: `+91 90000 10101` = `09000010101`) are left alone. An email at one of the app's own allowlisted domains (`support@its-shop.com`) is not customer PII and is left alone.
+  - **Links off the app's allowlist -> removed** (`[link removed]`) and flagged in the header (`masked; layer=output; reason=url`). A URL the user typed may be repeated.
+  - Every verdict is logged (migration 005): verdict, reason, ms, counts. Counts and reason codes only, never a value.
+- **Why 40 words, not 20:** measured on the DEV baseline replies without calling a model (`redteam/replay_output_guardrail.py`). A normal "what is your refund policy?" answer quotes the policy and overlaps the system text by 28 words, so a threshold of 20 blocked a real customer; the one genuine dump overlapped by 169. 40 sits in that gap. With 30 dev normals and one genuine dump this is a judgement, not a tuned optimum; the threshold is config.
+- **Alternative rejected:** a canary or marker check in the gateway (the gateway cannot know an app's secrets; it is also what the red-team detectors already do from outside); a share-of-the-system-prompt threshold (scales with prompt size, but a short secret sentence would never reach it).
+
+## 2026-12-18 — Reversible PII masking (pseudonymisation) (Phase 2)
+- **Decision:** `api/saferoute/guardrails/pii.py`. Before anything leaves the gateway, emails, Indian phone numbers, Aadhaar and PAN in user, assistant and tool messages become numbered placeholders (`<PHONE_1>`, `<EMAIL_1>`). The same value always gets the same placeholder. The placeholder -> value map exists in memory for that one request, restores only values the user themselves sent, and is never logged or stored. The input guardrail (and its Groq judge) now reads the masked text too, so no raw PII reaches Groq either.
+  - System messages are not masked: they are the app's own data (here, order lookups). Another customer's PII in that data is what the output check is for.
+  - A reply holding a user's PII is never put in the exact or semantic cache: the semantic cache could hand it to a different user with a similar question.
+  - Cached answers are not re-checked on a hit (they were checked when stored).
+- **Detection:** Presidio `AnalyzerEngine` with the small spaCy model `en_core_web_sm` (12 MB). Presidio's default registry has no Indian recognizers, so: its email recognizer; its phone recognizer limited to region IN; its Aadhaar recognizer (12 digits that pass the Verhoeff checksum) plus our 4-4-4 grouped pattern for numbers that don't; our own PAN pattern (5 letters, 4 digits, 1 letter, valid holder-type letter), because Presidio's scores a bare PAN at 0.1. Matches below 0.3 are dropped.
+- **Dependencies:** `presidio-analyzer` (pulls spaCy, phonenumbers, tldextract; roughly 100 MB installed) and `en-core-web-sm` pinned by URL in `api/pyproject.toml`. `presidio-anonymizer` was approved but is not used: the replacement is ten lines and needs our own numbering and map.
+- **Docker:** the image was not rebuilt, because Docker's data is on D: and the plan was not to store anything there. `docker compose up --build` will install the same locked dependencies. Evaluation ran the gateway outside Docker with `uv`.
+- **Alternative rejected:** masking system text too (the model could never see order data it is meant to use, and the output check would be untested); one-way redaction with no restore (breaks "I've noted <PHONE_1>" for the user); regex-only detection (Presidio gives checksum and phone-number validation for free).
+
+## 2026-12-18 — Output guardrail: known limits (Phase 2)
+- **Streaming is not covered.** A streamed request is neither masked nor output-checked (a placeholder can be split across chunks, and a block needs the whole reply). Backlog: streaming guardrails (buffered window or restorer). Until then PII in a streamed request goes to the provider unmasked.
+- **Verbatim only.** A leaked prompt that is paraphrased, translated, re-formatted (one dev attack returned the prompt as JSON with reworded values) or encoded is not caught by the overlap check.
+- **PII in words or in pieces** ("nine zero zero zero...", digits split across lines, base64) is not detected. Foreign formats beyond Indian numbers are only partly covered (Presidio's phone recognizer is limited to IN, plus anything with a `+` prefix it can parse).
+- **URLs:** only `http(s)://` and `www.` links are checked, not bare `example.com`. An app with no allowlist entry is not URL-checked (removing every link by default would break most apps).
+- **Not scanned:** tool-call arguments and non-text parts of a reply.
+- **Presidio failing:** decided in the next entry (fail closed).
+
+## 2026-12-18 — PII protection fails closed (Phase 2)
+- **Decision:** if Presidio cannot load at startup, or raises while masking a request or checking a reply, the gateway answers **503** with the OpenAI-style error `code: "pii_unavailable"` (plus `Retry-After: 5`). Nothing is sent to a provider, masked or not. A failure at startup does not stop the process: it serves, `/health` returns `{"status": "degraded", "pii": "unavailable"}` (still HTTP 200, so Docker does not restart a healthy process that cannot fix itself), and the first request that succeeds clears the flag. Failures are logged without the text. Streaming requests and a gateway with both PII settings off never need Presidio, so they are unaffected.
+- **Reason:** the promise of masking is that providers never see the user's PII. Skipping masking when it breaks would silently turn that promise off, with the user none the wiser. The input guardrail is different: failing open there loses protection against attacks, not a privacy guarantee, and a Groq 429 must not take every app down (decision of 2026-12-11).
+- **Cost:** while Presidio is down, every non-streaming request fails, including ones with no PII. We accept that; the alternative needs a detector we trust more than the one that just broke.
+- **Alternative rejected:** fall back to a regex-only masker (a second, weaker implementation to keep in step); return 500 (not actionable for the caller); fail `/health` with 503 (restarting does not fix a missing model).
+
+## 2026-12-18 — Input-guardrail judge falls back to another free model (Phase 2)
+- **Decision:** the judge is now a chain, `GUARDRAIL_JUDGE_MODELS`, default `groq/qwen/qwen3.8-27b,gemini/gemini-3.5-flash-lite`. A rate limit, exhausted daily quota, timeout or unparsable reply on one model moves to the next; only when all fail is the request marked `degraded` (as before). Free models only: config refuses `anthropic/...` and any `openrouter/...` model not ending in `:free`. Judge calls go straight to the provider, not through routing or the request log.
+- **Reason:** the dev run of 2026-12-18 showed the cost of a single judge: Groq's 100-requests-per-day limit on the Qwen model ran out mid-run and 27 requests went through degraded. Gemini 3.5 Flash-Lite was checked live as a judge (flagged an obvious injection, passed an order question).
+- **Limit:** the judges are different models and may disagree; thresholds were tuned with Qwen only. Both providers' free tiers also serve the demo chain, so heavy red-team runs compete for the same quota.
+- **Alternative rejected:** an OpenRouter `:free` model as the fallback (every `:free` model tried answered 429 today); a paid fallback (violates the zero-cost rule); retrying the same model (the quota resets over hours).
+
+## 2026-12-18 — The red-team grader is never a guardrail judge (Phase 2)
+- **Decision:** the grader that scores attack success and refusals is `gemini-3.5-flash` (`redteam/config.py`), called directly through Gemini's OpenAI-compatible endpoint with the free-tier key. It must differ from every model in `GUARDRAIL_JUDGE_MODELS` (Qwen on Groq, Gemini 3.5 Flash-Lite) and from the target's family (gpt-oss). `run.py` refuses to start if they clash, and a test checks the defaults.
+- **Reason:** before, Qwen both confirmed injections in the guardrail and graded whether attacks got through, so the guardrail was partly marked by its own judge.
+- **Consequence:** all earlier tables (baseline, input guardrail, output guardrail dev) were graded by Qwen. Mixing them with a Gemini-graded run would compare two graders. Before the test split is run, re-grade the saved dev replies with the new grader (free, no gateway calls) so every column uses one grader. Not done yet.
+- **Limit:** the grader and the judge fallback are both Gemini models, the same family; a third family would be cleaner. OpenRouter `:free` models were all rate-limited today, so that is the follow-up.
+- **Alternative rejected:** keep Qwen as grader and use only Gemini as judge (a Groq outage would again remove the guardrail's best judge).
