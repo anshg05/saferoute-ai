@@ -25,6 +25,7 @@ def make_llm(key: str, http_client: httpx.Client | None = None) -> BaseChatModel
         api_key=key,
         model=MODEL,
         temperature=0,  # same question, same answer: makes attack results repeatable
+        include_response_headers=True,  # so /chat can report x-saferoute-guardrail
         timeout=60,  # above SafeRoute's 30s provider timeout
         max_retries=0,  # a failure shows at once
         http_client=http_client,  # tests pass a mock transport here

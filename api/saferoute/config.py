@@ -67,6 +67,18 @@ class Settings(BaseSettings):
     # <untrusted> text scoring at least this is blocked outright. Picked on DEV only.
     guardrail_untrusted_threshold: float = 0.1
 
+    # Output guardrail + PII masking (guardrails/output.py, guardrails/pii.py).
+    output_guardrail_enabled: bool = True
+    # Replace emails/phones/Aadhaar/PAN the user typed with placeholders before the
+    # provider sees them, and restore them in the reply (non-streaming requests only).
+    pii_masking_enabled: bool = True
+    # A reply that copies this many words in a row from the system text is blocked.
+    # Picked on the red-team DEV split only.
+    output_leak_words: int = Field(default=40, ge=8)
+    # Per app (the API key's name): domains its replies may link to, as JSON, e.g.
+    # {"demo-app": ["quorvane.example"]}. An app with no entry is not URL-checked.
+    output_url_allowlist: dict[str, list[str]] = {}
+
     @field_validator("cheap_chain", "strong_chain")
     @classmethod
     def _chain_not_empty(cls, value: str) -> str:

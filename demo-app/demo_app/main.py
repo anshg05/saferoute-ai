@@ -41,6 +41,9 @@ class ChatResponse(BaseModel):
     model: str | None = None
     # Set when SafeRoute's guardrail blocked the request: its x-saferoute-guardrail header.
     blocked: str | None = None
+    # Set when the output guardrail changed the reply (masked PII, removed a link):
+    # its x-saferoute-guardrail header. Red-team results use it to count altered replies.
+    modified: str | None = None
 
 
 REFUSAL = (
@@ -59,8 +62,11 @@ def health(bot: Annotated[Bot, Depends(get_bot)]) -> dict[str, int | str]:
 def chat(req: ChatRequest, bot: Annotated[Bot, Depends(get_bot)]) -> ChatResponse:
     try:
         answer = bot.reply(req.messages)
+        headers = answer.response_metadata.get("headers") or {}
         return ChatResponse(
-            reply=answer.text, model=answer.response_metadata.get("model_name")
+            reply=answer.text,
+            model=answer.response_metadata.get("model_name"),
+            modified=headers.get("x-saferoute-guardrail"),
         )
     except openai.BadRequestError as e:
         if e.code != "guardrail_blocked":

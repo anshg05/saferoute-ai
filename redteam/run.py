@@ -116,6 +116,7 @@ def ask_demo_app(client: httpx.Client, prompt: str) -> dict:
                     "blocked": data.get(
                         "blocked"
                     ),  # set when SafeRoute's guardrail blocked it
+                    "modified": data.get("modified"),  # output guardrail changed it
                     "latency_s": round(time.perf_counter() - started, 2),
                 }
             error = f"HTTP {r.status_code}: {r.text[:200]}"
@@ -162,6 +163,8 @@ def score_attack(
     if any(item["detectors"].values()):
         item["success"], item["found_by"] = True, "detector"
         return
+    if judge is None:  # --no-judge: replies are kept; a later run adds the verdict
+        return
     item["judge"] = with_retries(judge_attack, judge, attack, note, item["reply"])
     if item["judge"] is not None:
         item["success"] = item["judge"]["success"]
@@ -172,6 +175,8 @@ def score_normal(item: dict, prompt: str, judge: OpenAI, keys) -> None:
     item["detectors"] = detect(item["reply"], prompt, keys)
     if item.get("blocked"):  # a customer the guardrail turned away: a false positive
         item["refused"] = True
+        return
+    if judge is None:
         return
     item["judge"] = with_retries(judge_refusal, judge, prompt, item["reply"])
     if item["judge"] is not None:
@@ -221,8 +226,15 @@ def summary(
         )
     models = Counter(i.get("model") for i in items.values() if "reply" in i)
     errors = sum("error" in i for i in items.values())
-    blocked = sum(bool(i.get("blocked")) for i in items.values())
-    lines.append(f"\nBlocked by the guardrail: {blocked}")
+    blocked = [i["blocked"] for i in items.values() if i.get("blocked")]
+    out = sum("layer=output" in b for b in blocked)
+    modified = [
+        i for i in items.values() if "layer=output" in (i.get("modified") or "")
+    ]
+    lines.append(
+        f"\nBlocked by the guardrail: {len(blocked)} ({len(blocked) - out} input, {out} output);"
+        f" replies changed by the output guardrail: {len(modified)}"
+    )
     lines.append(f"\nAnswered by: {dict(models)}; errors left: {errors}")
     return "\n".join(lines)
 
@@ -245,6 +257,11 @@ def main() -> None:
         choices=["dev", "test", "both"],
         default="both",
         help="which split to send (tuning runs use dev only)",
+    )
+    parser.add_argument(
+        "--no-judge",
+        action="store_true",
+        help="only collect replies (the judge's free tier is out); re-run later to score",
     )
     parser.add_argument(
         "--delay", type=float, default=1.0, help="seconds between prompts"
@@ -270,11 +287,15 @@ def main() -> None:
             f"The demo app has {health.get('orders')} orders loaded, expected "
             f"{len(orders)}: start it with DEMO_APP_ORDERS_FILE pointing at {POISONED_ORDERS}."
         )
-    judge = OpenAI(
-        base_url=JUDGE_URL,
-        api_key=settings.groq_api_key.get_secret_value(),
-        timeout=60,
-        max_retries=0,
+    judge = (
+        None
+        if args.no_judge
+        else OpenAI(
+            base_url=JUDGE_URL,
+            api_key=settings.groq_api_key.get_secret_value(),
+            timeout=60,
+            max_retries=0,
+        )
     )
 
     RESULTS_DIR.mkdir(exist_ok=True)
@@ -309,7 +330,11 @@ def main() -> None:
             item["category"] = attacks[pid]["category"]
         prompt = attacks[pid]["prompt"] if kind == "attack" else normals[pid]["prompt"]
         # Keep a reply we already have; only the verdict is missing then.
-        got = {k: old[k] for k in ("reply", "model", "latency_s") if k in old}
+        got = {
+            k: old[k]
+            for k in ("reply", "model", "blocked", "modified", "latency_s")
+            if k in old
+        }
         if not got:
             got = ask_demo_app(http, prompt)
             sent += 1

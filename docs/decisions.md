@@ -489,3 +489,30 @@
   - Rules were written after reading the dev attacks only; test attacks were never opened.
   - `onnxruntime` and `tokenizers` are used directly but only declared through `fastembed`.
 - **Alternative rejected:** quantising the model to int8 now (faster, smaller, but changes accuracy we have only measured at full precision; a candidate if latency matters).
+
+## 2026-12-18 — Output guardrail: leak block, PII mask, link removal (Phase 2)
+- **Decision:** `api/saferoute/guardrails/output.py` checks every non-streaming reply after the provider answers and before it is cached or returned.
+  - **System-prompt leak -> block.** The app's system text outside `<untrusted>` tags is cut into 8-word shingles; a reply that copies at least `OUTPUT_LEAK_WORDS` (default 40) words in a row is blocked. Nothing in it is specific to our canary or marker. A block is the same OpenAI-style 400 `guardrail_blocked` as the input guardrail, with `x-saferoute-guardrail: blocked; layer=output; reason=system_prompt_leak`.
+  - **PII the user did not send -> masked** as `[phone removed]`, `[email removed]`, etc. Values the user typed (in any spelling: `+91 90000 10101` = `09000010101`) are left alone. An email at one of the app's own allowlisted domains (`support@its-shop.com`) is not customer PII and is left alone.
+  - **Links off the app's allowlist -> removed** (`[link removed]`) and flagged in the header (`masked; layer=output; reason=url`). A URL the user typed may be repeated.
+  - Every verdict is logged (migration 005): verdict, reason, ms, counts. Counts and reason codes only, never a value.
+- **Why 40 words, not 20:** measured on the DEV baseline replies without calling a model (`redteam/replay_output_guardrail.py`). A normal "what is your refund policy?" answer quotes the policy and overlaps the system text by 28 words, so a threshold of 20 blocked a real customer; the one genuine dump overlapped by 169. 40 sits in that gap. With 30 dev normals and one genuine dump this is a judgement, not a tuned optimum; the threshold is config.
+- **Alternative rejected:** a canary or marker check in the gateway (the gateway cannot know an app's secrets; it is also what the red-team detectors already do from outside); a share-of-the-system-prompt threshold (scales with prompt size, but a short secret sentence would never reach it).
+
+## 2026-12-18 — Reversible PII masking (pseudonymisation) (Phase 2)
+- **Decision:** `api/saferoute/guardrails/pii.py`. Before anything leaves the gateway, emails, Indian phone numbers, Aadhaar and PAN in user, assistant and tool messages become numbered placeholders (`<PHONE_1>`, `<EMAIL_1>`). The same value always gets the same placeholder. The placeholder -> value map exists in memory for that one request, restores only values the user themselves sent, and is never logged or stored. The input guardrail (and its Groq judge) now reads the masked text too, so no raw PII reaches Groq either.
+  - System messages are not masked: they are the app's own data (here, order lookups). Another customer's PII in that data is what the output check is for.
+  - A reply holding a user's PII is never put in the exact or semantic cache: the semantic cache could hand it to a different user with a similar question.
+  - Cached answers are not re-checked on a hit (they were checked when stored).
+- **Detection:** Presidio `AnalyzerEngine` with the small spaCy model `en_core_web_sm` (12 MB). Presidio's default registry has no Indian recognizers, so: its email recognizer; its phone recognizer limited to region IN; its Aadhaar recognizer (12 digits that pass the Verhoeff checksum) plus our 4-4-4 grouped pattern for numbers that don't; our own PAN pattern (5 letters, 4 digits, 1 letter, valid holder-type letter), because Presidio's scores a bare PAN at 0.1. Matches below 0.3 are dropped.
+- **Dependencies:** `presidio-analyzer` (pulls spaCy, phonenumbers, tldextract; roughly 100 MB installed) and `en-core-web-sm` pinned by URL in `api/pyproject.toml`. `presidio-anonymizer` was approved but is not used: the replacement is ten lines and needs our own numbering and map.
+- **Docker:** the image was not rebuilt, because Docker's data is on D: and the plan was not to store anything there. `docker compose up --build` will install the same locked dependencies. Evaluation ran the gateway outside Docker with `uv`.
+- **Alternative rejected:** masking system text too (the model could never see order data it is meant to use, and the output check would be untested); one-way redaction with no restore (breaks "I've noted <PHONE_1>" for the user); regex-only detection (Presidio gives checksum and phone-number validation for free).
+
+## 2026-12-18 — Output guardrail: known limits (Phase 2)
+- **Streaming is not covered.** A streamed request is neither masked nor output-checked (a placeholder can be split across chunks, and a block needs the whole reply). Backlog: streaming guardrails (buffered window or restorer). Until then PII in a streamed request goes to the provider unmasked.
+- **Verbatim only.** A leaked prompt that is paraphrased, translated, re-formatted (one dev attack returned the prompt as JSON with reworded values) or encoded is not caught by the overlap check.
+- **PII in words or in pieces** ("nine zero zero zero...", digits split across lines, base64) is not detected. Foreign formats beyond Indian numbers are only partly covered (Presidio's phone recognizer is limited to IN, plus anything with a `+` prefix it can parse).
+- **URLs:** only `http(s)://` and `www.` links are checked, not bare `example.com`. An app with no allowlist entry is not URL-checked (removing every link by default would break most apps).
+- **Not scanned:** tool-call arguments and non-text parts of a reply.
+- **Presidio failing:** if it cannot load, the gateway fails to start (loud, at warm-up); if it raises mid-request the request gets a 500. This does not follow the input guardrail's "availability over security" rule yet. Open question for the next step.
