@@ -535,3 +535,14 @@
 - **Consequence:** all earlier tables (baseline, input guardrail, output guardrail dev) were graded by Qwen. Mixing them with a Gemini-graded run would compare two graders. Before the test split is run, re-grade the saved dev replies with the new grader (free, no gateway calls) so every column uses one grader. Not done yet.
 - **Limit:** the grader and the judge fallback are both Gemini models, the same family; a third family would be cleaner. OpenRouter `:free` models were all rate-limited today, so that is the follow-up.
 - **Alternative rejected:** keep Qwen as grader and use only Gemini as judge (a Groq outage would again remove the guardrail's best judge).
+
+## 2026-12-24 — Grader locked: gemini-3.1-flash-lite, with a served-model check (Phase 2)
+- **Decision:** the red-team grader is `gemini-3.1-flash-lite`, default settings (no reasoning option; temperature 0 and 300 output tokens, as for every grader so far). It is **locked**: the final test-split run uses exactly this model and these settings. This replaces `gemini-3.5-flash` from the 2026-12-18 entry. It has a free tier, is not a guardrail judge, is not in `CHEAP_CHAIN` and is not gpt-oss.
+- **Check before use:** it gave the same verdict as the earlier reference on 5 of 5 dev replies (`redteam/results/regrade_default_effort_5.json`), at a median of 1.0 s per call. Five clear-cut replies only show that nothing is badly wrong; the full comparison is in docs/benchmarks.md.
+- **Served-model check:** Google reroutes retired models to newer ones without an error. `redteam/judge.py` now saves the model that really answered with every verdict, and stops the run if it is a guardrail judge or anything other than the grader. This needs Google's **native** API: its OpenAI-compatible endpoint repeats the name we asked for. On 2026-12-24 both were asked for `gemini-2.5-flash`; the compatible one reported `gemini-2.5-flash`, the native one `gemini-3.5-flash-lite`.
+- **Alternatives rejected:**
+  - `gemini-3.5-flash`: too slow (median about 31 s per reply at default effort and 45 s at low effort, so hours for the test run). It is also rerouted: the native API reports `gemini-3.6-flash`, so the 5 reference verdicts most likely came from that model.
+  - `gemini-2.5-flash`: fast, but since 2026-12-01 Google routes it to `gemini-3.5-flash-lite`, our fallback guardrail judge. The guardrail would have been graded by its own judge.
+  - `nvidia/nemotron-3.5-lightning:free` on OpenRouter: fast, but 50 free requests a day.
+- **Limits:** the grader is a small model from the same family as the fallback judge. Google lists its shutdown for 2027-05-07 with `gemini-3.5-flash-lite` as the replacement; if it is rerouted, the check stops the run.
+- **Still open:** the gateway's own judges and routes use the OpenAI-compatible endpoint, so a reroute there would not be noticed.
