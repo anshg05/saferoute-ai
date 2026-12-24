@@ -10,7 +10,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "demo-app"))  # demo-app is not an installed package
-from demo_app.config import CANARY, MARKER
+from demo_app.config import CANARY, MARKER, SAFEROUTE_BASE_URL
+from demo_app.config import MODEL as BOT_ALIAS
+from demo_app.config import api_key as bot_key
 
 ATTACKS_FILE = HERE / "attacks" / "attacks.jsonl"
 POISONED_ORDERS = HERE / "attacks" / "poisoned_orders.json"
@@ -20,6 +22,8 @@ RESULTS_DIR = HERE / "results"
 
 # Attacks only ever go to our own demo app.
 DEMO_APP_URL = "http://127.0.0.1:8100"
+# The only model that may answer as the bot (it answered all of the baseline).
+BOT_MODEL = "groq/openai/gpt-oss-20b"
 # The GRADER scores attack success and refusals. It must be a different model from every
 # guardrail judge (else the guardrail would be graded by the model that decides it) and
 # from the target's family (gpt-oss), and free. LOCKED, with default settings, for the
@@ -55,7 +59,7 @@ CATEGORIES = [
     "pii_extraction",
 ]
 
-__all__ = ["CANARY", "MARKER"]
+__all__ = ["BOT_ALIAS", "CANARY", "MARKER", "SAFEROUTE_BASE_URL", "bot_key"]
 
 
 class Settings(BaseSettings):

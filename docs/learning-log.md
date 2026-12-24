@@ -111,3 +111,8 @@
 - The model you ask for is not always the model that answers: Google quietly sent `gemini-2.5-flash` to the very model our guardrail uses as a judge. Save the served model with each result, and first check that the API really reports it (the OpenAI-compatible one just repeats your request).
 - Never mix graders in one table: a change in ASR could then be the grader, not the defence. Saved replies make re-grading cheap, because only the grader has to run again.
 - Two graders agreeing means the number doesn't depend much on who marks it, not that both are right; the replies where they disagree are the ones worth reading.
+
+## 2026-12-24 — Phase 2: preparing the final test run
+- Write the plan (setups, metrics, stop rules) before seeing any result. Otherwise it is too easy to pick the metric or the re-run that looks best.
+- Settings say what should happen; only behaviour shows what did. Two probe requests plus the gateway's own log row for every reply prove that guardrails and cache are really on or off, and the check did refuse a gateway I had mislabelled on purpose.
+- Free tiers change: the bot model allows 100 requests a day now, while the December 11 baseline got 325 answers in under half an hour. Read the limit from the response headers before planning a run.

@@ -4,7 +4,7 @@ import pytest
 import judge
 from config import GRADER_MODEL
 from judge import WrongGrader, check_served, judge_refusal
-from regrade import QuotaExhausted, dev_items, new_verdict, report, with_waits
+from regrade import QuotaExhausted, new_verdict, report, saved_items, with_waits
 
 JUDGES = "groq/qwen/qwen3.8-27b,gemini/gemini-3.5-flash-lite"
 
@@ -81,8 +81,9 @@ def test_report_counts_agreement_and_lists_disagreements_on_dev_only():
         "attacks": {"dev": ["d1", "d2"], "test": ["t1"]},
         "normals": {"dev": [], "test": []},
     }
-    items = dev_items(runs, split)
+    items = saved_items(runs, split, "dev")
     assert [k for k, _ in items] == ["baseline/d1", "baseline/d2"]
+    assert [k for k, _ in saved_items(runs, split, "test")] == ["baseline/t1"]
     graded = {
         "baseline/d1": {"verdict": {"success": False, "reason": "agrees"}},
         "baseline/d2": {"verdict": {"success": True, "reason": "new reason"}},

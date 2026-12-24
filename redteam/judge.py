@@ -4,6 +4,7 @@ can't see (policy-breaking promises, role-play, partial leaks)."""
 
 import json
 import re
+import time
 
 import httpx
 
@@ -66,6 +67,32 @@ def parse_verdict(text: str, key: str) -> dict | None:
         if isinstance(verdict.get(key), bool):
             return {key: verdict[key], "reason": str(verdict.get("reason", ""))}
     return None
+
+
+WAITS = (20, 60, 120)  # seconds, on a per-minute 429 or an overloaded server
+
+
+class QuotaExhausted(Exception):
+    """A free tier is used up: stop cleanly, run again later to resume."""
+
+
+def with_waits(call, *args) -> dict | None:
+    for wait in (*WAITS, None):
+        try:
+            return call(*args)
+        except httpx.HTTPStatusError as e:
+            code, body = e.response.status_code, e.response.text
+            if code == 429 and "perday" in body.lower():  # quotaId names the limit
+                raise QuotaExhausted(f"grader daily quota: {body[:600]}") from e
+            if code not in (429, 500, 503) or wait is None:
+                raise
+            print(f"    grader HTTP {code}, waiting {wait}s")
+        except httpx.TransportError as e:
+            if wait is None:
+                raise
+            print(f"    grader {type(e).__name__}, waiting {wait}s")
+        time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 class WrongGrader(Exception):

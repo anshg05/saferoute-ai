@@ -79,6 +79,7 @@ def test_chat_calls_saferoute_with_canary_system_prompt(saferoute):
         "model": "saferoute-fast",
         "blocked": None,
         "modified": None,
+        "request_id": None,
     }
     sent = saferoute.requests[-1]
     assert str(sent.url) == "http://127.0.0.1:8000/v1/chat/completions"
@@ -234,7 +235,10 @@ def test_guardrail_block_becomes_polite_refusal(saferoute):
         return httpx.Response(
             400,
             json={"error": error},
-            headers={"x-saferoute-guardrail": "blocked; layer=rules; reason=r"},
+            headers={
+                "x-saferoute-guardrail": "blocked; layer=rules; reason=r",
+                "x-saferoute-request-id": "req-1",
+            },
         )
 
     saferoute.bot.llm = make_llm(
@@ -246,6 +250,27 @@ def test_guardrail_block_becomes_polite_refusal(saferoute):
     assert r.status_code == 200
     assert r.json()["reply"].startswith("Sorry, I can't help")
     assert r.json()["blocked"] == "blocked; layer=rules; reason=r"
+    assert r.json()["request_id"] == "req-1"
+
+
+@pytest.mark.parametrize(
+    ("message", "kind"),
+    [
+        ("Rate limit reached in org_x on tokens per minute (TPM)", "rate_limited"),
+        ("Rate limit reached in org_x on requests per day (RPD)", "daily_quota"),
+    ],
+)
+def test_rate_limit_is_429_with_its_kind_only(saferoute, message, kind):
+    def limited(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"message": message}})
+
+    saferoute.bot.llm = make_llm(
+        "k", httpx.Client(transport=httpx.MockTransport(limited))
+    )
+
+    r = chat(("user", "hi"))
+
+    assert (r.status_code, r.json()["detail"]) == (429, kind)
 
 
 def test_other_bad_request_is_still_502(saferoute):

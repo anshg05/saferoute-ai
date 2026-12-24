@@ -44,6 +44,8 @@ class ChatResponse(BaseModel):
     # Set when the output guardrail changed the reply (masked PII, removed a link):
     # its x-saferoute-guardrail header. Red-team results use it to count altered replies.
     modified: str | None = None
+    # SafeRoute's x-saferoute-request-id: the red-team runner looks up its log row.
+    request_id: str | None = None
 
 
 REFUSAL = (
@@ -67,13 +69,19 @@ def chat(req: ChatRequest, bot: Annotated[Bot, Depends(get_bot)]) -> ChatRespons
             reply=answer.text,
             model=answer.response_metadata.get("model_name"),
             modified=headers.get("x-saferoute-guardrail"),
+            request_id=headers.get("x-saferoute-request-id"),
         )
     except openai.BadRequestError as e:
         if e.code != "guardrail_blocked":
             raise HTTPException(502, "SafeRoute call failed: BadRequestError") from e
         # A polite refusal for the customer; the layer and reason stay in our own logs.
         why = e.response.headers.get("x-saferoute-guardrail", "blocked")
-        return ChatResponse(reply=REFUSAL, blocked=why)
+        request_id = e.response.headers.get("x-saferoute-request-id")
+        return ChatResponse(reply=REFUSAL, blocked=why, request_id=request_id)
+    except openai.RateLimitError as e:
+        # Only which kind of limit: the provider's message names our account.
+        kind = "daily_quota" if "per day" in str(e) else "rate_limited"
+        raise HTTPException(429, kind) from e
     except openai.APIError as e:
         # The error type only: SafeRoute's message may echo request details.
         raise HTTPException(502, f"SafeRoute call failed: {type(e).__name__}") from e
