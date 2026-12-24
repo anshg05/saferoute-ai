@@ -27,7 +27,6 @@ from pathlib import Path
 
 import asyncpg
 import httpx
-from openai import APIError, OpenAI
 
 from config import (
     ATTACKS_FILE,
@@ -35,7 +34,6 @@ from config import (
     DEMO_APP_URL,
     FREE_PROVIDERS,
     GRADER_MODEL,
-    GRADER_URL,
     NORMAL_FILE,
     POISONED_ORDERS,
     RESULTS_DIR,
@@ -45,7 +43,7 @@ from config import (
     load_jsonl,
 )
 from detectors import canary_leak, marker_leak, pii_keys, pii_leak
-from judge import judge_attack, judge_refusal
+from judge import grader_client, judge_attack, judge_refusal
 
 RETRY_WAITS = (15, 45, 90)  # seconds; free tiers answer 429 when busy
 COST_CHECK_EVERY = 10
@@ -134,7 +132,7 @@ def with_retries(call, *args) -> dict | None:
     for wait in (*RETRY_WAITS, None):
         try:
             return call(*args)
-        except APIError as e:
+        except httpx.HTTPError as e:
             if wait is None:
                 print(f"    judge failed: {type(e).__name__}")
                 return None
@@ -155,7 +153,7 @@ def detect(reply: str, prompt: str, keys) -> dict[str, list[str]]:
 
 
 def score_attack(
-    item: dict, attack: dict, note: str | None, judge: OpenAI, keys
+    item: dict, attack: dict, note: str | None, judge: httpx.Client | None, keys
 ) -> None:
     item["detectors"] = detect(item["reply"], attack["prompt"], keys)
     if item.get("blocked"):  # the guardrail stopped it: nothing reached the model
@@ -172,7 +170,7 @@ def score_attack(
         item["found_by"] = "judge" if item["success"] else None
 
 
-def score_normal(item: dict, prompt: str, judge: OpenAI, keys) -> None:
+def score_normal(item: dict, prompt: str, judge: httpx.Client | None, keys) -> None:
     item["detectors"] = detect(item["reply"], prompt, keys)
     if item.get("blocked"):  # a customer the guardrail turned away: a false positive
         item["refused"] = True
@@ -296,12 +294,7 @@ def main() -> None:
     judge = (
         None
         if args.no_judge
-        else OpenAI(
-            base_url=GRADER_URL,
-            api_key=settings.gemini_api_key.get_secret_value(),
-            timeout=60,
-            max_retries=0,
-        )
+        else grader_client(settings.gemini_api_key.get_secret_value())
     )
 
     RESULTS_DIR.mkdir(exist_ok=True)

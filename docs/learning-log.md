@@ -106,3 +106,8 @@
 - Choose fail-open or fail-closed by what the layer promises: masking promises "the provider never sees your PII", so when it breaks we refuse (503); an injection judge only reduces risk, so when it breaks we keep serving, but flagged as degraded.
 - A single free-tier dependency is a single point of failure (Groq's 100 requests a day ran out mid-run): chain a second model, and make config refuse paid ones.
 - The marker of a test must not be the thing being tested: the grader has to be a different model from every guardrail judge, so check it in code, not in your head.
+
+## 2026-12-24 — Phase 2: re-grading with a separate grader
+- The model you ask for is not always the model that answers: Google quietly sent `gemini-2.5-flash` to the very model our guardrail uses as a judge. Save the served model with each result, and first check that the API really reports it (the OpenAI-compatible one just repeats your request).
+- Never mix graders in one table: a change in ASR could then be the grader, not the defence. Saved replies make re-grading cheap, because only the grader has to run again.
+- Two graders agreeing means the number doesn't depend much on who marks it, not that both are right; the replies where they disagree are the ones worth reading.

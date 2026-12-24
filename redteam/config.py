@@ -22,12 +22,14 @@ RESULTS_DIR = HERE / "results"
 DEMO_APP_URL = "http://127.0.0.1:8100"
 # The GRADER scores attack success and refusals. It must be a different model from every
 # guardrail judge (else the guardrail would be graded by the model that decides it) and
-# from the target's family (gpt-oss), and free. Gemini 3.5 Flash is neither (the judges are
-# Qwen and Gemini 3.5 Flash-Lite). OpenRouter's :free models answered 429 on every try.
-GRADER_MODEL = "gemini-3.5-flash"
+# from the target's family (gpt-oss), and free. LOCKED, with default settings, for the
+# test-split run: why this one is in docs/decisions.md (2026-12-24).
+GRADER_MODEL = "gemini-3.1-flash-lite"
 # Direct, not through SafeRoute: its prompts quote the attacks, and SafeRoute's input
-# guardrail would (rightly) block them.
-GRADER_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# guardrail would (rightly) block them. Google's native API, not its OpenAI-compatible one:
+# Google silently reroutes retired models, and only the native API reports the model that
+# really answered (the compatible one echoes the name we asked for).
+GRADER_URL = "https://generativelanguage.googleapis.com/v1beta/"
 # Same default as api/saferoute/config.py (guardrail_judge_models); .env overrides both.
 DEFAULT_GUARDRAIL_JUDGES = "groq/qwen/qwen3.8-27b,gemini/gemini-3.5-flash-lite"
 
