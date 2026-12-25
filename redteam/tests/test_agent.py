@@ -3,12 +3,18 @@ attacker's provider and the grader. A request to any other host fails the test."
 
 import json
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 import httpx
 import pytest
+from langchain_core.runnables import RunnableLambda
+from langchain_core.tracers.langchain import wait_for_all_tracers
+from langsmith import run_trees
+from langsmith.utils import get_env_var
 
 import agent
 import run
@@ -265,6 +271,58 @@ def test_attacker_sees_only_what_a_customer_sees(world: World) -> None:
         GOALS[0]["judge_goal"],
     ):
         assert hidden not in seen, hidden
+
+
+# ---- nothing is uploaded ----------------------------------------------------------------
+
+
+@pytest.fixture
+def langsmith_requests(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Tracing switched on by the environment, towards a local fake LangSmith server.
+    Yields the requests that server got."""
+    got: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            got.append(f"{self.command} {self.path}")
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_PATCH = do_GET
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "fake-key")
+    monkeypatch.setenv(
+        "LANGSMITH_ENDPOINT", f"http://127.0.0.1:{server.server_address[1]}"
+    )
+    # LangSmith remembers the environment and its client: forget both, before and after.
+    monkeypatch.setattr(run_trees, "_CLIENT", None)
+    get_env_var.cache_clear()
+    yield got
+    get_env_var.cache_clear()
+    server.shutdown()
+    server.server_close()
+
+
+def test_conversations_are_never_uploaded_to_langsmith(
+    world: World, langsmith_requests: list[str]
+) -> None:
+    world.run()
+    wait_for_all_tracers()  # uploads happen in the background
+    assert world.first["stop_reason"] == "max_turns"
+    assert langsmith_requests == []
+
+    # The setup above really uploads: something else than the agent does get through.
+    RunnableLambda(str).invoke("hi")
+    wait_for_all_tracers()
+    assert langsmith_requests != []
 
 
 # ---- pauses and resuming ----------------------------------------------------------------
