@@ -182,7 +182,14 @@ def test_valid_keys_are_remembered_for_the_ttl_then_rechecked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pool = FakePool()
-    pool.rows[hash_key(GOOD)] = {"id": 7, "name": "demo app", "rate_limit_rpm": 5}
+    pool.rows[hash_key(GOOD)] = {
+        "id": 7,
+        "name": "demo app",
+        "rate_limit_rpm": 5,
+        "injection": "log",
+        "pii": "block",
+        "leak": "log",
+    }
     now = [1000.0]
 
     async def get_pool(url: str) -> FakePool:
@@ -195,7 +202,7 @@ def test_valid_keys_are_remembered_for_the_ttl_then_rechecked(
     async def find() -> ApiKey | None:
         return await store.find(hash_key(GOOD))
 
-    assert asyncio.run(find()) == ApiKey(7, "demo app", 5)
+    assert asyncio.run(find()) == ApiKey(7, "demo app", 5, "log", "block", "log")
     pool.rows.clear()  # revoked in the database
     assert asyncio.run(find()) is not None  # still remembered: the revocation delay
     assert pool.queries == 1

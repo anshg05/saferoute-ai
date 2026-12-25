@@ -29,9 +29,10 @@ INSERT INTO request_logs (
     completion_tokens, reasoning_tokens, cost_usd, cost_inr, usd_inr_rate,
     cost_saved_usd, latency_ms, ttft_ms, api_key_id, guardrail_verdict, guardrail_layer,
     guardrail_reason, guardrail_score, guardrail_ms, guardrail_degraded,
-    output_verdict, output_reason, output_ms, pii_masked_in, pii_masked_out, urls_removed
+    output_verdict, output_reason, output_ms, pii_masked_in, pii_masked_out, urls_removed,
+    pii_verdict
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-          $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+          $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
 """
 
 
@@ -61,6 +62,7 @@ class RequestRecord:
     guardrail: Verdict | None = None  # None: the guardrail was off for this request
     output: OutputResult | None = None  # None: no output check (off, or a stream)
     pii_masked_in: int = 0  # PII values replaced by placeholders (never the values)
+    pii_verdict: str | None = None  # PII in the request; values: migration 006
 
     def elapsed_ms(self) -> int:
         return round((time.monotonic() - self.started) * 1000)
@@ -84,6 +86,15 @@ class RequestRecord:
             self.cost_saved_usd = cost_usd(
                 self.final_model, tokens_from(cached.get("usage"))
             )
+
+    @property
+    def flagged(self) -> bool:
+        """A check found something, or PII could not be checked: never cache the reply."""
+        return (
+            self.pii_verdict not in (None, "allow")
+            or (self.guardrail is not None and self.guardrail.would_block)
+            or (self.output is not None and self.output.verdict != "allow")
+        )
 
     def failed(self, status_code: int, body: bytes | None, fallback: str) -> None:
         self.status_code = status_code
@@ -120,28 +131,29 @@ class RequestRecord:
             self.api_key_id,
             *self.guardrail_values(),
             *self.output_values(),
+            self.pii_verdict,
         )
 
     def guardrail_values(self) -> tuple[Any, ...]:
         g = self.guardrail
+        pii_degraded = self.pii_verdict == "degraded"
         if g is None:
-            return (None, None, None, None, None, False)
+            return (None, None, None, None, None, pii_degraded)
         return (
-            "block" if g.blocked else "allow",
+            "block" if g.blocked else "would_block" if g.would_block else "allow",
             g.layer,
             g.reason,
             g.score,
             g.ms,
-            g.degraded,
+            g.degraded or pii_degraded,
         )
 
     def output_values(self) -> tuple[Any, ...]:
         o = self.output
         if o is None:
             return (None, None, None, self.pii_masked_in, 0, 0)
-        verdict = "block" if o.blocked else "mask" if o.changed else "allow"
         return (
-            verdict,
+            o.verdict,
             o.reason,
             o.ms,
             self.pii_masked_in,

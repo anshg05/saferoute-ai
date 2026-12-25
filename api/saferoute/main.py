@@ -36,6 +36,8 @@ logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(mes
 logging.getLogger("saferoute").setLevel(logging.INFO)
 logger = logging.getLogger(__name__)
 
+PII_DEGRADED = "degraded; layer=pii; reason=pii_unavailable"
+
 # A stream after its first chunk is read: (first chunk or None, the rest).
 Stream = tuple[dict[str, Any] | None, AsyncIterator[dict[str, Any]]]
 
@@ -123,6 +125,24 @@ def pii_unavailable(headers: dict[str, str]) -> JSONResponse:
     )
 
 
+def guardrail_blocked(message: str, why: str, headers: dict[str, str]) -> JSONResponse:
+    """400 in OpenAI's error format; `why` is the x-saferoute-guardrail value."""
+    error = {
+        "message": message,
+        "type": "invalid_request_error",
+        "param": None,
+        "code": "guardrail_blocked",
+    }
+    headers["x-saferoute-guardrail"] = why
+    return JSONResponse({"error": error}, status_code=400, headers=headers)
+
+
+def note_guardrail(headers: dict[str, str], value: str) -> None:
+    """Add to x-saferoute-guardrail: several checks can have something to say."""
+    seen = headers.get("x-saferoute-guardrail")
+    headers["x-saferoute-guardrail"] = f"{seen}, {value}" if seen else value
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     if not pii.available:
@@ -171,35 +191,55 @@ async def chat_completions(
             "code": "rate_limit_exceeded",
         }
         return JSONResponse({"error": error}, status_code=429, headers=headers)
-    # Streams are not masked or checked yet (docs/decisions.md): a placeholder could be
-    # split across chunks, so masking would need a streaming restorer first.
+    # Streams are not masked, and no streamed reply is checked (docs/decisions.md): a
+    # placeholder could be split across chunks, so masking would need a streaming restorer
+    # first. Finding PII in a streamed request (block, log) needs no restoring.
     masked = None
-    if settings.pii_masking_enabled and not request.stream:
+    if settings.pii_masking_enabled and not (request.stream and api_key.pii == "mask"):
         try:
-            masked = await asyncio.to_thread(pii.mask_messages, request.messages)
+            scan = await asyncio.to_thread(pii.mask_messages, request.messages)
         except Exception:
-            logger.exception("PII masking failed")
-            record.failed(503, None, "pii_unavailable")
-            return pii_unavailable(headers)
-        pii.available = True
-        record.pii_masked_in = len(masked.values)
+            logger.exception("PII check of the request failed")
+            if api_key.pii != "log":
+                record.failed(503, None, "pii_unavailable")
+                return pii_unavailable(headers)
+            pii.available = False
+            record.pii_verdict = "degraded"
+            note_guardrail(headers, PII_DEGRADED)
+        else:
+            pii.available = True
+            record.pii_verdict = "allow"
+            if api_key.pii == "mask":
+                masked = scan
+                record.pii_masked_in = len(scan.values)
+            if scan.values:
+                if api_key.pii == "log":
+                    record.pii_verdict = (
+                        "would_block" if request.stream else "would_mask"
+                    )
+                else:
+                    record.pii_verdict = api_key.pii
+            if record.pii_verdict == "block":
+                record.failed(400, None, "guardrail_blocked")
+                return guardrail_blocked(
+                    "Request blocked: it contains personal data.",
+                    "blocked; layer=pii; reason=pii",
+                    headers,
+                )
     # What leaves the gateway (guardrail judge and provider): placeholders, not PII.
     outgoing = masked.messages if masked is not None else request.messages
     if guard is not None:
         verdict = await guard.check(outgoing)
+        if verdict.blocked and api_key.injection == "log":
+            verdict.blocked, verdict.would_block = False, True
         record.guardrail = verdict
         if verdict.blocked:
             record.failed(400, None, "guardrail_blocked")
-            error = {
-                "message": "Request blocked by the input guardrail.",
-                "type": "invalid_request_error",
-                "param": None,
-                "code": "guardrail_blocked",
-            }
-            headers["x-saferoute-guardrail"] = verdict.header()
-            return JSONResponse({"error": error}, status_code=400, headers=headers)
+            return guardrail_blocked(
+                "Request blocked by the input guardrail.", verdict.header(), headers
+            )
         if verdict.degraded:
-            headers["x-saferoute-guardrail"] = verdict.header()
+            note_guardrail(headers, verdict.header())
     decision = None
     if classifier is not None and request.model == "saferoute-auto":
         decision = await classifier.decide(request.messages)
@@ -313,7 +353,12 @@ async def chat_completions(
         if output_guard is not None:
             try:
                 checked = await asyncio.to_thread(
-                    output_guard.check, answer, request.messages, masked
+                    output_guard.check,
+                    answer,
+                    request.messages,
+                    masked,
+                    api_key.pii,
+                    api_key.leak,
                 )
             except Exception:  # the reply is dropped: it cannot be checked or restored
                 logger.exception("output PII check failed")
@@ -322,20 +367,19 @@ async def chat_completions(
             record.output = checked
             if checked.blocked:
                 record.failed(400, None, "guardrail_blocked")
-                error = {
-                    "message": "Response blocked by the output guardrail.",
-                    "type": "invalid_request_error",
-                    "param": None,
-                    "code": "guardrail_blocked",
-                }
-                headers["x-saferoute-guardrail"] = checked.header()
-                return JSONResponse({"error": error}, status_code=400, headers=headers)
-            answer = checked.reply
-            if checked.changed:
-                seen = headers.get("x-saferoute-guardrail")
-                headers["x-saferoute-guardrail"] = (
-                    f"{seen}, {checked.header()}" if seen else checked.header()
+                return guardrail_blocked(
+                    "Response blocked by the output guardrail.",
+                    checked.header(),
+                    headers,
                 )
+            answer = checked.reply
+            if checked.pii_degraded:
+                pii.available = False
+                if record.pii_verdict != "degraded":
+                    note_guardrail(headers, PII_DEGRADED)
+                record.pii_verdict = "degraded"
+            if checked.changed:
+                note_guardrail(headers, checked.header())
         elif (
             masked is not None
         ):  # no output guard: still give the user their values back
@@ -343,9 +387,10 @@ async def chat_completions(
         # Only successful answers get here; errors raise above and are never cached.
         # A fallback model's answer is not cached either: the key names the first
         # choice, and a hit would keep serving the backup's answer after recovery.
-        # A reply holding one user's PII is never cached: the semantic cache could hand
-        # it to a different user with a similar question.
-        if done.model == chosen.model and not (masked and masked.values):
+        # A flagged reply is never cached, under log too. One user's PII could reach
+        # another user through the semantic cache, and a hit skips the output check: a
+        # reply let through under log would still be served after a switch to block.
+        if done.model == chosen.model and not record.flagged:
             if key:
                 await cache.set(key, answer)
             if semantic_query:

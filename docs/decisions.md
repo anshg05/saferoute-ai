@@ -565,3 +565,25 @@
 - **Quota:** Groq's free tier allows this key 100 bot requests a day (response headers, 2026-12-24), so the run takes several days. `run.py` stops with exit code 2 and resumes with the same command.
 - **Known limits:** A was collected about two weeks before B and C, so a silent change of the hosted model would look like an effect of the tags. One reply per prompt, small categories (one attack is about 3 points). The judges run through Google's and Groq's OpenAI-compatible endpoints, which may hide a rerouted model.
 - **Alternative rejected:** a new baseline run next to B and C (removes the date gap, but costs 225 more bot calls, over two more days of quota); letting Gemini answer when Groq is out of quota (faster, but it would mix two bots in one table).
+
+## 2026-12-25 — Guardrail policy per API key (Phase 2)
+- **Decision:** each key says what its guardrails do when they find something. Three columns on `api_keys` (migration 006), checked by the database and loaded with the key, so there is no extra query per request:
+
+  | Column | Values (first = default) | Covers |
+  |---|---|---|
+  | `injection` | `block`, `log` | input guardrail |
+  | `pii` | `mask`, `block`, `log` | PII in the request, and PII in the reply that the user didn't send |
+  | `leak` | `block`, `log` | system prompt copied into the reply |
+
+- **Reason:** apps differ. A bank's bot may want a request with an Aadhaar number refused; a new app can start on `log`, read what would have been caught, then switch to `block`. The defaults are what every key did before.
+- **`log`** runs the check and records `would_block` or `would_mask` in the request log, and changes nothing for the client: same reply, no header. **What it means for privacy: with `pii=log`, personal data reaches the provider and the injection judge unmasked, and another customer's data in a reply reaches the user.** Use it to observe, not as a lasting setting for real customer data. The log still holds verdicts and counts only, never a value.
+- **`pii=block`** answers 400 `guardrail_blocked` if a user, assistant or tool message contains PII. System messages are not checked: they are the app's own data (as for masking). It also blocks a reply containing PII the user didn't send.
+- **Where it is recorded:** `guardrail_verdict` (injection), `output_verdict` (reply) and a new `request_logs.pii_verdict` (request). The new column is needed because a request can be flagged for PII and for injection at once.
+- **Streaming:** requests are checked for injection as before, and for PII under `block` and `log`. Under `log` a stream with PII is recorded as `would_block`, because `mask` could not have masked it. **Streamed replies are still unchecked under every policy**, and `mask` still does not mask streamed requests: a key that must never send PII to a provider needs `pii=block`.
+- **Presidio down:** `mask` and `block` fail closed (503 `pii_unavailable`). `log` lets the request through, marked degraded in the header and in the log (`pii_verdict = degraded`, `guardrail_degraded = true`): it never promised protection. The leak and link checks still run.
+- **Cache:** a reply is never stored if the request contained PII, if PII could not be checked, or if any check flagged the request or reply, under `log` too. A cache hit skips the output check, so a reply let through under `log` would otherwise still be served after a switch to `block`.
+  - This changes one thing for default keys: a reply that had PII masked or a link removed used to be cached in its cleaned form and no longer is. The client sees no difference, only more provider calls.
+- **Global switches win:** `GUARDRAIL_ENABLED`, `PII_MASKING_ENABLED` and `OUTPUT_GUARDRAIL_ENABLED` set to false turn a check off for every key. The PII switch covers requests; PII in replies belongs to the output switch.
+- **Links** stay as they were (per-app allowlist, removed when not on it); they have no policy column.
+- **Changing it:** `manage_keys.py create --pii block` or `set-policy <id> --pii block`. Servers remember a key for up to 60 seconds, so the old policy can apply that long; the script says so.
+- **Alternative rejected:** one strict/normal/off setting (cannot say "block injections, only log PII"); policy in environment variables (a restart per change, and all apps together); a policy sent by the client per request (anyone holding the key could switch the guardrails off).
