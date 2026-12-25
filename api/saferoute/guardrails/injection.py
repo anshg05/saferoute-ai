@@ -296,6 +296,7 @@ class Verdict:
     score: float | None = None  # highest classifier score seen
     degraded: bool = False  # a layer was unavailable, so the check was weaker
     ms: int = 0
+    would_block: bool = False  # flagged, but the key's policy is log: let through
 
     def header(self) -> str:
         """x-saferoute-guardrail value."""

@@ -116,3 +116,8 @@
 - Write the plan (setups, metrics, stop rules) before seeing any result. Otherwise it is too easy to pick the metric or the re-run that looks best.
 - Settings say what should happen; only behaviour shows what did. Two probe requests plus the gateway's own log row for every reply prove that guardrails and cache are really on or off, and the check did refuse a gateway I had mislabelled on purpose.
 - Free tiers change: the bot model allows 100 requests a day now, while the December 11 baseline got 325 answers in under half an hour. Read the limit from the response headers before planning a run.
+
+## 2026-12-25 — Phase 2: guardrail policy per API key
+- Separate "what did we find?" from "what do we do about it?". The checks stayed the same; only the reaction (block, mask, log) now depends on the key. That also gives a safe rollout: log first, read the would_block rows, then block.
+- A cache can undo a security decision: an answer allowed yesterday under `log` would still be served today under `block`, because a cache hit skips the checks. So anything flagged is never stored.
+- Break the code on purpose to test the tests: with the no-cache rule removed, the cache tests must fail.

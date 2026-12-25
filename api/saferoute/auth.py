@@ -25,8 +25,16 @@ PREFIX_LENGTH = 10  # "sr_" + 7 characters: enough to tell keys apart, useless t
 # this many seconds on a server that saw it recently.
 CACHE_TTL_SECONDS = 60.0
 
+# What a key's guardrails do when they find something; the first choice is the default.
+# Same values as the CHECK constraints in migration 006.
+POLICY_CHOICES = {
+    "injection": ("block", "log"),
+    "pii": ("mask", "block", "log"),
+    "leak": ("block", "log"),
+}
+
 FIND_SQL = """
-SELECT id, name, rate_limit_rpm FROM api_keys
+SELECT id, name, rate_limit_rpm, injection, pii, leak FROM api_keys
 WHERE key_hash = $1 AND revoked_at IS NULL
 """
 
@@ -36,6 +44,9 @@ class ApiKey:
     id: int
     name: str
     rate_limit_rpm: int | None  # None: the config default
+    injection: str = "block"  # see POLICY_CHOICES
+    pii: str = "mask"
+    leak: str = "block"
 
 
 def new_key() -> str:
@@ -94,7 +105,7 @@ class KeyStore:
         if row is None:  # unknown or revoked; not cached, so a new key works at once
             self._valid.pop(key_hash, None)
             return None
-        key = ApiKey(row["id"], row["name"], row["rate_limit_rpm"])
+        key = ApiKey(**row)
         self._valid[key_hash] = (key, time.monotonic() + CACHE_TTL_SECONDS)
         return key
 
