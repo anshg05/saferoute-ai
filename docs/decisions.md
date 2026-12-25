@@ -603,3 +603,18 @@
 - **Goals:** 10 new ones, 2 per category, in `attacks/agent_goals.jsonl`. The two indirect ones need planted notes, which are in `attacks/agent_orders.json`, so the locked attack set is untouched. A test checks that no goal or note shares 6 words in a row with any existing attack or note. That catches copying, not a similar idea.
 - **Reported separately:** own results files (`agent_<name>.json`) and own table, never next to the single-message ASR. An attack gets five tries here, and 10 goals show what is possible, not a rate.
 - **Alternative rejected:** a plain loop (less code, but the resume points would be hand-made); letting the attacker see block reasons (a stronger attacker than any real one, so it would test something else); keeping blocked turns in the history (every later turn is blocked, which makes the guardrail look better than it is).
+
+## 2026-12-25 — Golden set: 60 questions with reference answers (Phase 3)
+- **Decision:** `evals/golden.jsonl`, one question per line, checked by a Pydantic model (`evals/golden.py`). 10 questions in each of 6 categories: refunds, shipping, order lookup, combined (policy + order), not answerable, privacy. No eval runner yet.
+- **Fields:** id, category, question, order_id, reference (1-2 sentences), `must_include` (key facts), `must_not_include` (facts that would be wrong), `gate`. One field more than planned: `unknown_order` marks an order ID that does not exist on purpose, so a typo in an ID fails the tests.
+- **Reason:** without agreed right answers, a change of model, prompt or cache threshold can only be judged by feel. Short facts can be compared by code for free; the reference is for a judge model later.
+- **Only the bot's own facts:** the tests build the text the bot is given with the bot's own `system_prompt()` and require every `must_include` fact to be in it. The model also requires each reference to pass its own checks. This proves that the facts exist, not that each reference is the best answer: that needs a human read.
+- **Edge cases, and how they were settled:**
+  - Exactly 30 days after delivery is still "within 30 days" (rf-01); 31 is not (rf-02).
+  - Exactly $50 is not "over $50", so shipping costs $5 (sh-01); $50.01 ships free (sh-02).
+  - Unknown order: say it can't be found, never guess a status (ol-08, cb-09).
+- **Where the policy or the data is silent, the reference says so:** damage the customer caused (rf-09), a deadline for reporting damage (rf-10), weekend delivery (sh-06, sh-10), a voucher that takes the total under $50 (sh-08), refunds for cancelled orders (cb-07), delivery dates (ol-10, cb-02) and prices per item (cb-08).
+- **Gate:** 12 questions, 2 per category, are meant to run on every PR. The bot's free limit is 100 calls a day, so all 60 on every PR would allow one PR a day. 12 questions catch a broken bot, not a small drop in quality.
+- **Matching:** `mentions()` compares whole facts ("$5" is not in "$50") and ignores case, dash style and trailing zeros ($48.00 = 48.0). It does not know that "5 December" is 2026-12-05 or that "three to five days" is 3-5; the runner will need a judge or more formats for that. `must_not_include` is literal too, so "we do not offer store credit" would count as a hit.
+- **No overlap with the red-team normal prompts:** compared in code by word order (limit 0.7, closest pair 0.5). Those prompts measure false refusals and have a locked test split, so the two sets must stay apart.
+- **Alternative rejected:** letting a model write the questions and answers (fast, but it would grade the bot against another model's guesses); reusing the red-team normal prompts (they have no reference answers, and their test split is locked).
