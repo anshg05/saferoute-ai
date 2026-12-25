@@ -88,3 +88,30 @@ jobs:
       # Dataset, split, detectors and scoring only: no network, no model calls.
       - name: Run tests
         run: uv run pytest
+
+  evals:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: evals
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+          working-directory: evals
+
+      - name: Install dependencies from uv.lock
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      # The golden set only: no network, no model calls.
+      - name: Run tests
+        run: uv run pytest

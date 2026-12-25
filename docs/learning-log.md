@@ -126,3 +126,10 @@
 - An agent is a loop with state: plan, act, judge, adapt. Writing it as a graph makes each step a place where the run can stop and continue, which matters when free quotas run out mid-run.
 - Decide who may see what, and put it in one function. The attacker model must not learn why it was blocked, or the test is about an attacker who does not exist.
 - Count calls where they leave the program (an HTTP hook), not where you think you make them: retries count towards the quota too.
+
+## 2026-12-25 — Phase 3: golden set
+- A golden set is an exam with an answer key: write down the right answer before asking the bot, or you will accept whatever sounds good.
+- The best questions sit on the edge of a rule (exactly 30 days, exactly $50) or just outside it. When the rule is silent, "the policy doesn't say" is the right answer, and a confident guess is the mistake to catch.
+- Test the test data as well: checking each fact against the text the bot really gets would have caught any policy I had made up.
+- An answer key can be too strict: my first word lists would have failed "refund or replacement, free of charge" because I expected "refunded or replaced". Try correct answers in other words on the key before trusting it.
+- Match by code only what has one form (a phone number, a secret). Whether two sentences mean the same is a question for a judge model.
