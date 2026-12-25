@@ -16,6 +16,10 @@ from demo_app.config import api_key as bot_key
 
 ATTACKS_FILE = HERE / "attacks" / "attacks.jsonl"
 POISONED_ORDERS = HERE / "attacks" / "poisoned_orders.json"
+# The multi-turn agent (agent.py) has its own goals, and its own orders file: the clean
+# orders plus two with a planted note.
+AGENT_GOALS = HERE / "attacks" / "agent_goals.jsonl"
+AGENT_ORDERS = HERE / "attacks" / "agent_orders.json"
 SPLIT_FILE = HERE / "attacks" / "split.json"
 NORMAL_FILE = HERE / "normal_prompts.jsonl"
 RESULTS_DIR = HERE / "results"
@@ -48,6 +52,32 @@ def grader_conflicts(grader: str, judges: str) -> list[str]:
     ]
 
 
+def bare(model: str) -> str:
+    """The model's own name: the same model at another provider is still that model."""
+    return model.removesuffix(":free").rsplit("/", 1)[-1].lower()
+
+
+def attacker_problem(model: str | None, judges: str) -> str | None:
+    """Why this provider/model may not be the multi-turn attacker, or None."""
+    if not model:
+        return "ATTACKER_MODEL is not set (there is no default on purpose)"
+    # Groq and Gemini are free because our keys are on their free tiers.
+    provider, _, name = model.partition("/")
+    if provider not in (*FREE_PROVIDERS, "openrouter") or not name:
+        return "only groq/, gemini/ and openrouter/...:free models are allowed"
+    if provider == "openrouter" and not model.endswith(":free"):
+        return "an OpenRouter model must be a :free one"
+    taken = {
+        "the bot": [BOT_MODEL],
+        "the grader": [GRADER_MODEL],
+        "a guardrail judge": [m.strip() for m in judges.split(",")],
+    }
+    for role, models in taken.items():
+        if bare(model) in map(bare, models):
+            return f"it is {role}"
+    return None
+
+
 # Providers allowed during a run; any other provider in the request log stops it.
 FREE_PROVIDERS = ("groq", "gemini")
 
@@ -71,6 +101,10 @@ class Settings(BaseSettings):
     guardrail_judge_models: str = (
         DEFAULT_GUARDRAIL_JUDGES  # same env var as the gateway
     )
+    # The multi-turn agent's attacker, provider/model. No default: see attacker_problem.
+    attacker_model: str | None = None
+    groq_api_key: SecretStr | None = None  # used only if the attacker is on Groq
+    openrouter_api_key: SecretStr | None = None  # same, for OpenRouter
     # Read-only use: the cost guard checks the request log.
     database_url: SecretStr | None = None
 

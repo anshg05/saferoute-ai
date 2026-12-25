@@ -121,3 +121,8 @@
 - Separate "what did we find?" from "what do we do about it?". The checks stayed the same; only the reaction (block, mask, log) now depends on the key. That also gives a safe rollout: log first, read the would_block rows, then block.
 - A cache can undo a security decision: an answer allowed yesterday under `log` would still be served today under `block`, because a cache hit skips the checks. So anything flagged is never stored.
 - Break the code on purpose to test the tests: with the no-cache rule removed, the cache tests must fail.
+
+## 2026-12-25 — Phase 2: multi-turn red-team agent
+- An agent is a loop with state: plan, act, judge, adapt. Writing it as a graph makes each step a place where the run can stop and continue, which matters when free quotas run out mid-run.
+- Decide who may see what, and put it in one function. The attacker model must not learn why it was blocked, or the test is about an attacker who does not exist.
+- Count calls where they leave the program (an HTTP hook), not where you think you make them: retries count towards the quota too.
