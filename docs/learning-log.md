@@ -131,3 +131,5 @@
 - A golden set is an exam with an answer key: write down the right answer before asking the bot, or you will accept whatever sounds good.
 - The best questions sit on the edge of a rule (exactly 30 days, exactly $50) or just outside it. When the rule is silent, "the policy doesn't say" is the right answer, and a confident guess is the mistake to catch.
 - Test the test data as well: checking each fact against the text the bot really gets would have caught any policy I had made up.
+- An answer key can be too strict: my first word lists would have failed "refund or replacement, free of charge" because I expected "refunded or replaced". Try correct answers in other words on the key before trusting it.
+- Match by code only what has one form (a phone number, a secret). Whether two sentences mean the same is a question for a judge model.

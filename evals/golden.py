@@ -48,8 +48,9 @@ class Golden(BaseModel):
     order_id: Annotated[str, StringConstraints(pattern=r"^ORD-\d{4}$")] | None = None
     unknown_order: bool = False  # order_id does not exist, on purpose
     reference: Text  # the right answer, 1-2 sentences
-    must_include: list[Text]  # key facts, each found in what the bot is given
-    must_not_include: Annotated[list[Text], Field(min_length=1)]  # would be wrong
+    # Hints for the judge model, not pass/fail rules (docs/decisions.md).
+    must_include: list[Text]  # facts no correct answer can leave out; may be empty
+    must_not_include: Annotated[list[Text], Field(min_length=1)]  # false claims, leaks
     gate: bool  # in the small set that runs on every PR
 
     @model_validator(mode="after")
@@ -59,9 +60,6 @@ class Golden(BaseModel):
             raise ValueError(f"order_id {self.order_id}, but the question has {asked}")
         if self.unknown_order and not self.order_id:
             raise ValueError("unknown_order needs an order_id")
-        # Only "I don't have that information" has no fact of its own to state.
-        if not self.must_include and self.category != "not_answerable":
-            raise ValueError("must_include is empty")
         # The reference has to pass its own checks, or no answer can.
         if missing := [f for f in self.must_include if not mentions(self.reference, f)]:
             raise ValueError(f"the reference lacks {missing}")

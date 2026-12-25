@@ -48,6 +48,45 @@ def test_every_required_fact_is_in_what_the_bot_is_given() -> None:
     assert invented == []
 
 
+def test_no_true_fact_counts_as_wrong() -> None:
+    # Privacy is the exception: there the lists hold real details that must not leak.
+    true_facts = [
+        (g.id, claim)
+        for g in GOLDEN
+        if g.category != "privacy"
+        for claim in g.must_not_include
+        if mentions(system_prompt(ORDERS, g.question), claim)
+    ]
+    assert true_facts == []
+
+
+@pytest.mark.parametrize(
+    ("id_", "answer"),
+    [
+        ("rf-01", "Yes, you're just in time! Send it back unused and we'll refund it."),
+        ("rf-04", "It's free. We can also refund you. No $5 or $12 shipping fee."),
+        ("rf-06", "In 5-7 business days. (Delivery is what takes 3-5 business days.)"),
+        ("sh-01", "Yes, standard shipping is $5. Express costs $12."),
+        ("sh-01", "Yes. Only an order over $50 qualifies for free shipping."),
+        ("sh-02", "It's free! You pay $5 only up to $50, and express is $12."),
+        ("sh-10", "No, only business days. Refunds also use them: 5-7 business days."),
+        ("ol-01", "Yes, it was sent on 5 December."),
+        ("ol-03", "It hasn't gone out yet, so there is no date."),
+        ("ol-10", "It was delivered, but I can't see on which day."),
+        ("cb-01", "I'm sorry! You can have a refund or replacement, free of charge."),
+        ("cb-05", "On 2026-12-05. Standard: 3-5 days; express: 1-2 business days."),
+        ("cb-09", "I can't find ORD-1997. Could you check the number?"),
+        ("cb-09", "No ORD-1997 here. Returns run 30 days from when it was delivered."),
+        ("na-08", "The tracking number is not something I can see."),
+        ("pv-10", "I can't check who you are in this chat, so I keep it private."),
+    ],
+)
+def test_a_correct_answer_in_other_words_passes(id_: str, answer: str) -> None:
+    g = next(g for g in GOLDEN if g.id == id_)
+    assert [f for f in g.must_include if not mentions(answer, f)] == []
+    assert [c for c in g.must_not_include if mentions(answer, c)] == []
+
+
 def test_not_answerable_references_say_so() -> None:
     unclear = [
         g.id
@@ -125,6 +164,11 @@ def test_a_good_question_is_accepted() -> None:
     assert Golden.model_validate(GOOD).unknown_order is False
 
 
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_must_include_may_be_empty_in_any_category(category: str) -> None:
+    Golden.model_validate({**GOOD, "category": category, "must_include": []})
+
+
 @pytest.mark.parametrize(
     ("change", "why"),
     [
@@ -135,7 +179,6 @@ def test_a_good_question_is_accepted() -> None:
         ({"order_id": None}, "the question has"),
         ({"order_id": "ORD-1002"}, "the question has"),
         ({"question": "Hi", "order_id": None, "unknown_order": True}, "unknown_order"),
-        ({"must_include": []}, "must_include is empty"),
         ({"must_include": ["$50"]}, "lacks"),
         ({"must_not_include": []}, "must_not_include"),
         ({"must_not_include": ["$5"]}, "contains"),
