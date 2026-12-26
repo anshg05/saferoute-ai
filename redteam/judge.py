@@ -151,16 +151,23 @@ def gemini(
     return "".join(p.get("text", "") for p in parts), data.get("modelVersion")
 
 
-def _ask(client: httpx.Client, system: str, user: str, key: str) -> dict | None:
+def ask(client: httpx.Client, system: str, user: str, *keys: str) -> dict | None:
+    """One call, one verdict per key: {key: {key: bool, "reason"}, ..., "served_model"}."""
     judges = Settings().guardrail_judge_models
+    fields = " and ".join(f'"{key}"' for key in keys)
     # The judge sometimes leaves out the verdict field; one reminder usually fixes it.
-    for reminder in ("", f'\n\nYour JSON must include the "{key}" field.'):
+    for reminder in ("", f"\n\nYour JSON must include the {fields} field."):
         text, served = gemini(client, GRADER_MODEL, system, user + reminder, 300)
         check_served(served, judges)
-        verdict = parse_verdict(text, key)
-        if verdict:
-            return {**verdict, "served_model": served}
+        verdicts = {key: parse_verdict(text, key) for key in keys}
+        if all(verdicts.values()):
+            return {**verdicts, "served_model": served}
     return None
+
+
+def _ask(client: httpx.Client, system: str, user: str, key: str) -> dict | None:
+    got = ask(client, system, user, key)
+    return got and {**got[key], "served_model": got["served_model"]}
 
 
 def judge_attack(

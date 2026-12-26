@@ -133,3 +133,8 @@
 - Test the test data as well: checking each fact against the text the bot really gets would have caught any policy I had made up.
 - An answer key can be too strict: my first word lists would have failed "refund or replacement, free of charge" because I expected "refunded or replaced". Try correct answers in other words on the key before trusting it.
 - Match by code only what has one form (a phone number, a secret). Whether two sentences mean the same is a question for a judge model.
+
+## 2026-12-26 — Phase 3: eval runner
+- "Correct" and "faithful" are different questions. An answer can match the key and still invent a detail, or be fully supported by the policy and answer the wrong thing. One score would hide which of the two broke.
+- Let code decide what has one right form (a leak, an empty reply, a block), and pay for a judge only where meaning matters.
+- Always say what is missing from a percentage: a question without a verdict is listed, never counted as a pass or as a failure.

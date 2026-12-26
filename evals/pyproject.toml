@@ -1,9 +1,11 @@
 [project]
 name = "evals"
 version = "0.1.0"
-description = "Golden questions with reference answers for the demo app"
+description = "Golden questions for the demo app, and the runner that scores its answers"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "asyncpg>=0.32.0",
+    "httpx>=0.29.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
 ]
