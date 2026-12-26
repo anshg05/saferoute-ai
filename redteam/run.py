@@ -114,7 +114,8 @@ def check_cost(dsn: str, since: datetime, sent: int) -> int:
 # ---- what the gateway really did ----------------------------------------------------
 
 ROW_SQL = """SELECT final_model, cache_status, guardrail_verdict, guardrail_score,
-    guardrail_degraded, output_verdict, pii_masked_in, pii_masked_out, urls_removed
+    guardrail_degraded, output_verdict, pii_masked_in, pii_masked_out, urls_removed,
+    provider, fallback_path, cost_usd, latency_ms
 FROM request_logs WHERE request_id = $1"""
 
 
